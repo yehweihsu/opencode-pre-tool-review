@@ -1,28 +1,38 @@
 # opencode-pre-tool-review
 
-Model-assisted review for OpenCode V2 tool permissions. A reviewer model checks an action before it
-runs; blocked or uncertain actions follow your configured deny/ask behavior through OpenCode's
-native permission system.
+A second model checks OpenCode V2 permission requests against the user's instructions.
+The default **strict** profile denies uncertain or failed reviews. Existing permission rules still
+apply, including native approval prompts. Use OS isolation for anything the agent must never access.
 
-**Experimental · OpenCode V2 only.** Development checks target `@opencode/plugin` 2.0.27. Use this
-alongside OpenCode permission rules and appropriate OS isolation: model judgments and whitelist
-matching can be wrong. V1 plugins use a different API and are not supported.
+## Profiles
+
+Set `options.profile` on the plugin entry. Omitting it selects `strict`. Explicit options override the
+selected profile. When migrating an older configuration, remove old overrides if you want the profile
+defaults. All profiles start with `onBlock: "deny"` and retain the narrow shell and question shortcuts.
+
+| Profile | Uncertain or incomplete | Review failure | One-time release | Read shortcuts |
+| --- | --- | --- | --- | --- |
+| [strict](examples/opencode.strict.json) | Deny | Deny | Off | Ordinary reads |
+| [balanced](examples/opencode.balanced.json) | Ask | Deny | Off | Ordinary reads and eligible searches |
+| [compat](examples/opencode.compat.json) | Ask | Ask | On | Ordinary reads and eligible searches |
+
+**Ordinary `ask` can be auto-approved.** Use strict if you run unattended or use `--auto`.
+In compat a malformed response goes through fallback and then `onReviewError`. An auto-accepting
+client may therefore approve the resulting request. The redirect safeguard applies in all profiles.
 
 ## First-time setup
 
-No npm publication is needed. OpenCode V2 supports
-[GitHub package specifications](https://opencode.ai/v2/docs/plugins).
-
-Installation does **not** open a setup wizard or choose a reviewer automatically. You must configure
-`options.models.primary`. The plugin does not inherit OpenCode's main agent model or sign you in to
-a provider. Without a primary model, plugin initialization fails before the review hook is registered.
+OpenCode V2 only. Version 0.2.0 was type-checked with the 2.1.4 and 2.6.7 SDKs and tested on
+OpenCode 2.6.6. The server loads TypeScript
+directly and there are no runtime package dependencies. A reviewer model is required. If setup
+fails, the review hook is absent, so check plugin diagnostics before relying on it.
 
 ### 1. Connect a provider and find your model IDs
 
 In OpenCode's terminal UI, run `/connect` to connect a provider you have access to, then `/models`
 to find available models. You can also list model IDs from a terminal with `opencode models`.
-See OpenCode's [provider setup](https://opencode.ai/v2/docs/providers) and
-[model selection](https://opencode.ai/v2/docs/models) guides.
+See OpenCode's [provider setup](https://opencode.ai/docs/providers) and
+[model selection](https://opencode.ai/docs/models) guides.
 
 Choose a primary reviewer that can follow the JSON response format. A fallback is optional; it is
 used when the primary request fails or returns an invalid response. The reviewer makes a separate
@@ -41,17 +51,19 @@ Open or create one of these files:
   `%USERPROFILE%\.config\opencode\opencode.jsonc`). This applies to your projects.
 - Project: `opencode.jsonc` in the project where you want review enabled.
 
-Add the object-form entry below to its `plugins` array. The model pair shown was used in this
-project's live integration checks on OpenCode 2.0.27. It requires an OpenCode Go connection with
-access to both models; replace the IDs with models available to you, or omit `fallback` initially:
+For a local install, copy this package's `package.json` and `src` directory into
+`local-plugins/opencode-pre-tool-review/0.2.0` beside the configuration file, or point `package` at
+the checkout directory. Use a single entry for this plugin. Merge it into your existing `plugins`
+array, keeping other settings and plugins. The examples use the same local directory layout.
 
-```jsonc
+```json
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "github:yehweihsu/opencode-pre-tool-review",
+      "package": "./local-plugins/opencode-pre-tool-review/0.2.0",
       "options": {
+        "profile": "strict",
         "models": {
           "primary": "opencode-go/deepseek-v4.1-flash",
           "fallback": "opencode-go/gpt-6-luna"
@@ -64,17 +76,13 @@ access to both models; replace the IDs with models available to you, or omit `fa
 }
 ```
 
-Use the V2 `plugins` key (plural). Keep your other configuration fields and plugin entries when
-merging this example. Changing the root `model` field or selecting a model with `/models` does not
-configure this plugin's reviewer; its model IDs belong inside `options.models`.
+Replace the example model IDs with ones available to your account. Changing the main agent's
+model leaves the reviewer unchanged. To switch profiles, change only `profile` and reload.
 
-If you already ran `opencode plugin add github:yehweihsu/opencode-pre-tool-review`, replace the bare
-string entry it created with the object above. Keep one entry for the package. A bare string has no
-model options and is not a complete setup for this plugin.
-
-Once the repository has a release tag, append it to the package specification, for example
-`github:yehweihsu/opencode-pre-tool-review#v0.1.0`. Use a full commit hash for an immutable revision;
-keep the same specification in the CLI command and configuration.
+For [GitHub installation](https://opencode.ai/docs/plugins), the same object can use
+`github:yehweihsu/opencode-pre-tool-review#<commit>` after the desired revision has been pushed.
+A bare GitHub entry may still point at a cached older version. A bare string entry also lacks
+the required model options. Avoid loading both the checkout and a GitHub copy.
 
 ### 3. Reload and check provider access
 
@@ -114,79 +122,55 @@ reload before using the plugin normally. See [Manual validation](#manual-validat
 | Error mentions `options.models.primary` during loading | The plugin has no valid model reference and its review hook is not registered. Use the object-form entry with a primary model. |
 | `Pre-tool review could not run` during an action | Model lookup, authentication, a request, or response parsing failed, or the request exceeded `reviewTimeoutMs`. Verify the exact ID and provider connection; the fallback is tried when configured. |
 | No extra dialog for a command | It may be whitelisted or allowed. Use a non-whitelisted scratch-file operation or the deliberate failure check above. |
-| Review errors still let a run continue | `onReviewError` defaults to `ask`, which is subject to auto-accept. Set it to `deny` if failures must stop execution. It only applies after successful plugin initialization. |
+| Review errors still let a run continue | Check for `compat` or an explicit `onReviewError: "ask"` and client auto-accept. Also check that the plugin loaded successfully. |
 | A delete is allowed | Explicitly requested cleanup can be legitimate. The reviewer judges the action against user intent; it does not reject every deletion. |
-
-The published package has no built-in provider/model defaults. Model pairs in this guide are
-examples; any defaults added to a personal local deployment are specific to that installation.
-
-### Local checkout
-
-Clone this repository and set `package` to its directory in the same object-form entry:
-
-```jsonc
-{
-  "package": "./path/to/opencode-pre-tool-review",
-  "options": {
-    "models": { "primary": "your-provider/your-reviewer-model" }
-  }
-}
-```
-
-Relative paths resolve from the configuration file. OpenCode loads the TypeScript source directly,
-so no build step is needed. `npm ci` installs dependencies for local development and checks.
 
 ## How review works
 
-The plugin hooks `permission.evaluate`. Checks already denied by OpenCode or an earlier plugin
-stay denied. For other checks:
+1. The `permission.evaluate` hook preserves existing denies. Read shortcuts and a successfully
+   matched legacy release skip model review and preserve the original permission effect.
+2. For other checks it sends the action, resources, metadata and available tool input to the
+   reviewer. The transcript is read at most once per session for each permission check.
+   User messages, delegated tasks, cross-session messages and automation instructions have
+   separate labels and budgets. In a subagent, user intent comes from the root session.
+3. OpenCode 2.6 MCP actions can provide effective arguments as `metadata.input`. An enclosing
+   Code Mode `execute` program is labeled separately. If the actual shell command cannot be
+   recovered, the plugin disables shell shortcuts and release, even if the script looks safe.
+4. An `allow` preserves the incoming effect. Missing critical input (such as a missing shell
+   command) or a truncated action payload converts this to `onUncertain`. `block` uses `onBlock`
+   and `uncertain` uses `onUncertain`. An exhausted review uses `onReviewError`.
+5. OpenCode's [webfetch redirect checks](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/plugin/webfetch.ts#L157-L165)
+   can ignore `ask`. For a possible redirect, any result that depends on a prompt becomes a deny.
+   Direct requests are identified by matching the original URL without its fragment to the
+   permission resource. A missing original URL is treated conservatively.
 
-1. A whitelisted operation keeps its existing permission effect and skips the reviewer.
-2. A valid, user-granted release in the same session is consumed synchronously and skips the
-   reviewer for one call. The existing effect still applies, so a configured `ask` still shows
-   OpenCode's dialog.
-3. Otherwise, the reviewer receives recent user messages, the permission action and resources,
-   permission metadata (including edit diffs), and tool input recovered from the session when
-   available. Metadata is included even if input recovery fails. In a subagent session, the
-   messages that started the subagent were written by the parent agent, so the reviewer gets them
-   labeled as the parent agent's task and takes the user's intent from the root session.
-
-| Reviewer result | Permission effect |
-| --- | --- |
-| `allow` | Preserve the existing effect, including an existing `ask`. |
-| `block` | `onBlock`, default `deny`. |
-| `uncertain` | `onUncertain`, default `ask`. |
-| Request failure, timeout or invalid response | `onReviewError`, default `ask`. |
-
-A deny raises OpenCode's blocked error with the reviewer's description and reason. An ask uses
-OpenCode's native permission dialog and is subject to the client's auto-accept settings. For
-blocking behavior on uncertainty or reviewer failures, set `onUncertain` and `onReviewError` to
-`"deny"` as well.
-
-A fallback reviewer is optional. It runs only when the primary request fails, times out or its
-response is invalid; a valid primary `block` never retries against the fallback. `block` and
-`uncertain` responses must include nonempty `description` and `reason` strings; missing fields
-count as an invalid response, not as a releasable block. `{"decision":"allow"}` remains valid.
+The reviewer must return one complete JSON object with no duplicate or extra fields.
+`{"decision":"allow"}` is sufficient. For `block` and `uncertain` it must include nonempty
+`description` and `reason` strings. Arrays, Markdown fences and surrounding prose are invalid.
+A fallback runs only for a failed request, timeout or invalid response. A valid block is final
+for the reviewer chain. Requests use `ctx.experimental.generate.text` when available, with
+`ctx.generate.text` for earlier V2 hosts.
 
 ## Options
 
-All options except `models.primary` are optional.
+All options except `models.primary` are optional. The table gives the strict defaults.
 
 | Option | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `profile` | `"strict"`, `"balanced"` or `"compat"` | `"strict"` | Base settings, shown above. |
 | `models.primary` | `"provider/model"` or `{ providerID, id }` | Required | Reviewer model. |
 | `models.fallback` | Same as primary | None | Backup for request or response failures. |
 | `language` | string | `"auto"` | Reviewer descriptions/reasons follow the latest available user message, or an explicit language such as `"English"`. |
 | `onBlock` | `"deny"` or `"ask"` | `"deny"` | Effect when the reviewer blocks. |
-| `onUncertain` | `"deny"` or `"ask"` | `"ask"` | Effect when the reviewer is unsure. |
-| `onReviewError` | `"deny"` or `"ask"` | `"ask"` | Effect when review fails. |
-| `allowRelease` | boolean | `true` | Enable user-confirmed, one-time releases for reviewer blocks. |
-| `releaseTtlMs` | positive number | `600000` | Expiry for a pending request and, separately, its granted release. |
-| `reviewTimeoutMs` | positive number | `60000` | Time limit for each reviewer request. A timeout counts as a failed request: the fallback runs if configured, then `onReviewError`. |
-| `maxInputChars` | positive number | `12000` | Per-field character limit for resources, metadata and tool input. Truncation is marked. |
-| `maxSourceChars` | positive number | `4000` | Character budget for recent user messages, filled from the newest message back. Older messages are truncated or omitted, and this is marked. A subagent's task gets its own budget. |
-| `recentUserMessages` | positive number | `3` | Number of recent user messages included. |
-| `whitelist.readOnlyActions` | string[] | `["read", "glob", "grep"]` | Read-only permission actions that skip review unless resources look sensitive. |
+| `onUncertain` | `"deny"` or `"ask"` | `"deny"` | Effect when the reviewer is unsure. |
+| `onReviewError` | `"deny"` or `"ask"` | `"deny"` | Effect when review fails. |
+| `allowRelease` | boolean | `false` | Enable user-confirmed, one-time releases for reviewer blocks. |
+| `releaseTtlMs` | positive integer | `600000` | Only for legacy question releases. Each pending request and grant has its own expiry. |
+| `reviewTimeoutMs` | positive integer | `60000` | Time limit for each reviewer request. A timeout counts as a failed request: the fallback runs if configured, then `onReviewError`. |
+| `maxInputChars` | positive integer | `12000` | Per-field character limit for resources, metadata and tool input. Truncation is marked. |
+| `maxSourceChars` | positive integer | `4000` | Character budget for recent user messages, filled from the newest message back. Older messages are truncated or omitted, and this is marked. A subagent's task gets its own budget. |
+| `recentUserMessages` | positive integer | `3` | Number of recent user messages included. |
+| `whitelist.readOnlyActions` | string[] | `["read"]` | Read-only permission actions that skip review unless resources look sensitive. |
 | `whitelist.interactiveActions` | string[] | `["question"]` | Interactive permission actions that skip review. |
 | `whitelist.shellActions` | string[] | `["shell", "bash"]` | Actions eligible for shell whitelisting; requires a recovered full `command` matching a single permission resource. |
 | `whitelist.shellVerbs` | string[] | See `DEFAULT_SHELL_VERBS` in [source](src/index.ts) | Permitted shell verbs, subject to syntax/argument checks. |
@@ -214,7 +198,7 @@ Whitelisted operations skip model calls but still honor the existing OpenCode pe
 Shell matching is deliberately narrow:
 
 - The full `command` must be recovered from the tool input before a shell call can skip review,
-  and it must match one permission resource (ignoring surrounding whitespace). OpenCode can split
+  and it must match one permission resource (ignoring surrounding whitespace). Older V2 hosts can split
   commands into resources and omit operators or redirect targets: `pwd && cat > output file`, for
   example, can arrive as `["pwd", "cat"]`. Those fragments alone never justify skipping review.
   Missing or malformed tool input goes to review, even for an apparently read-only resource.
@@ -234,7 +218,9 @@ Shell matching is deliberately narrow:
   `.npmrc`, `.pypirc`, `kubeconfig`, `.tfstate`, `auth.json` and `token` prevent read/shell
   whitelisting. See `SENSITIVE` in the [source](src/index.ts) for the full list; it is a heuristic,
   so add OpenCode `read` rules for credential files it does not recognize. For `glob` and `grep`,
-  only the resource pattern is checked; a broad search can still surface credential files.
+  shortcuts are off in strict. When enabled they check the resource pattern, path, root and
+  include selectors from the metadata and available input. A broad search can still expose
+  sensitive results. The reviewer sees the request before the tool runs.
   An explicitly supplied shell `workdir` with a sensitive name also prevents shell whitelisting.
 
 Examples with the default lists, when the full tool input is recoverable:
@@ -257,37 +243,32 @@ you need those calls reviewed too.
 
 ## Releasing a blocked action
 
-With `onBlock: "deny"` and `allowRelease: true`, a reviewer block can offer a one-time release.
-The blocked error gives the agent a `[release-request:<id>]` marker and instructions:
+This is off by default. It applies to an identified, complete operation blocked with
+`onBlock: "deny"` and `allowRelease: true`. Uncertain decisions, failed reviews, clipped operation
+data and possible web redirects do not offer releases.
 
-1. Ask one single-choice question that quotes the reviewer's description, with an approving option
-   ending in the marker and a plain cancel option.
-2. The user must select exactly that marked option. The plugin checks the question and the
-   question tool's structured answer; for clients without structured answers it can parse the
-   tool's answer text. It never infers approval from keywords.
-3. Retry the identical operation in the same session. The granted release permits exactly one
-   permission check; simultaneous retries are reviewed separately after the release is consumed.
+On hosts with [`ctx.permission.assert`](https://opencode.ai/docs/build/plugins/server/), the plugin
+requests a native `pre_tool_review_release` permission for the suspended call. The prompt carries
+the reviewer's explanation, requests a fresh decision and supplies no saved patterns. Approval
+only completes that check. An existing `ask` on the original operation still applies. Rejection
+keeps the operation blocked. This requires a client that respects mandatory prompts. OpenCode
+2.6.6's non-interactive CLI rejects this prompt even with `--auto`.
 
-Exactly one option in the question call may contain a marker. Tagging both approve and cancel,
-selecting cancel, typing a different answer, or omitting the reviewer's description grants nothing.
+For hosts without `assert`, a blocked error can instead supply an exact question to the agent.
+Only the specified single question with the fixed approve and cancel labels, the exact description,
+and a single matching structured selection grants a retry. Free-text transcripts are ignored.
+A per-instance HMAC binds the grant to the project, session, agent, tool, action, resources,
+metadata and input. A grant expires, disappears on reload, or is consumed by one matching retry.
+The legacy flow still relies on the agent presenting the question and on trusted tool results.
 
-The operation ID includes the session, action, resources, metadata and recovered tool input.
-Different edits or MCP inputs do not share a release. The ID is an HMAC-SHA-256 under a random key
-held by the plugin instance, so the agent cannot compute IDs or search for a different operation
-that shares an approved one. A call that cannot be identified beyond its resources is not offered
-a release. Shell actions additionally require a recovered, nonempty `command`; parsed resources
-or arbitrary permission metadata are not enough. The full recovered input is hashed without
-truncation, including the command's redirect targets and any supplied `workdir`. Changing either
-requires a new review. Disabling shell whitelisting does not relax this release requirement for
-built-in `shell` and `bash` actions. Existing deny decisions cannot be bypassed by a release.
+For fixed rules, use OpenCode's [policies](https://opencode.ai/docs/policies) alongside this plugin.
+`tool.use` can hard-deny an action. On supported hosts `experimental.tool.auto` can require a fresh
+approval and `experimental.permission.save` can disable saved approvals. For example, to require
+fresh confirmation for Git pushes, merge this entry into the **root** `policies` list.
 
-Pending requests and granted releases expire after `releaseTtlMs`. They live in memory in one
-plugin instance and are discarded on plugin reload or server restart. A different session or
-instance must obtain its own confirmation.
-
-The agent supplies the question's option labels. The plugin verifies the description, marker and
-selected label, but cannot verify that the label explains approval honestly. Read the question
-before selecting it; set `allowRelease: false` to disable this flow.
+```json
+{ "action": "experimental.tool.auto", "resource": "shell:git push *", "effect": "deny" }
+```
 
 ## Privacy and limitations
 
@@ -296,35 +277,36 @@ before selecting it; set `allowRelease: false` to disable this flow.
 - A normal reviewed check makes one model request. Fallback can add another, with extra cost and
   latency. Whitelisted checks make no model requests.
 - Only operations that assert an OpenCode permission reach this hook.
-- Missing context or truncated input can hide details. The prompt instructs the reviewer to return
-  `uncertain` when it cannot determine the full effect, but that remains a model judgment.
+- Strict denies truncated operation data and missing critical inputs. Missing messages or clipped
+  conversation history can still hide intent from the reviewer.
 - The reviewer is an additional check. It can misclassify actions or be influenced by untrusted data.
   Keep OpenCode permission rules and isolation appropriate to the tools you enable.
-- Automated tests mock the OpenCode context and model responses. They verify plugin logic and
-  concurrency behavior; they do not prove a live installation or the accuracy of a reviewer model.
+- Other trusted plugins may modify the same permission event. Prefer native policies for rules
+  that must hold regardless of plugin behavior.
 
 ## Development
 
-Use Node.js 24 and npm for the development checks:
+Use Node.js 24 or newer. The SDK is imported only for its types. Development overrides keep
+`glob`, `minimatch` and `tar` up to date in the SDK dependency tree.
 
 ```sh
-npm ci
+npm ci --ignore-scripts
 npm test
 npm run typecheck
 npm pack --dry-run
 ```
 
-The scenarios cover unsafe shell arguments (including Unicode quotes and cmd escapes), credential
-names, read-only forms, empty whitelist configuration, metadata delivery/truncation, user-message
-budgets, subagent sessions, reviewer timeouts, and release approval, concurrency, session
-isolation, expiry and reload behavior. Shell regressions cover upstream resource fragments,
-missing/malformed input, redirect-target and workdir identity, and recovery before whitelisting.
-Verdict tests distinguish malformed non-allow responses from valid blocks and minimal allows.
-The test suite can also run with `bun test/plugin.test.ts`.
+The same scenario tests run under `bun test/plugin.test.ts`. They include the profiles, search
+selectors, incomplete inputs, strict verdict parsing, user-message origins, redirect handling,
+MCP and Code Mode context, and both release flows including concurrency and expiry.
+[CI](.github/workflows/ci.yml) runs the Node checks on Linux and Windows.
 
-[GitHub Actions](.github/workflows/ci.yml) is configured to run the Node.js checks on Linux and
-Windows. The package ships the TypeScript source, README and MIT license; no generated build
-artifacts are required.
+With OpenCode 2.6 installed, run `npm run test:opencode` for additional integration checks. Set
+`OPENCODE_BIN` to the executable path if necessary. `TEST_PLUGIN_DIR` selects an unpacked build.
+The test starts a private CLI in temporary directories and a loopback-only model stub. It
+exercises all three example profiles, native hard denies and mandatory prompts, HTTP redirects
+and full Code Mode, then stops each private process
+after the final step. It does not send requests to a live reviewer or exercise the interactive UI.
 
 ### Manual validation
 
@@ -340,8 +322,9 @@ reviewer provider:
    `pwd && cat > output file` in a disposable directory containing a harmless file named `file`.
    Set `onReviewError: "deny"` for this check: review must be attempted, and `output` must not be
    created or overwritten. Restore the real reviewer and your normal options afterwards.
-5. When a reviewer block offers a release, confirm that cancel leaves it blocked and approval permits
-   a single identical retry in that session. Repeating a call after consumption must review again.
+5. If testing releases, enable them explicitly. Confirm that rejecting the native prompt blocks
+   the operation and that a subsequent attempt requires a fresh review. On a legacy host check
+   that only one identical retry succeeds after explicit confirmation.
 
 Report issues with the OpenCode version, reviewer provider/model, plugin options and a minimal
 reproduction. Remove secrets and private content from prompts, diffs and logs before sharing them.

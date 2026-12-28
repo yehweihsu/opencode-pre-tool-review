@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "./local-plugins/opencode-pre-tool-review/0.2.0",
+      "options": {
+        "profile": "balanced",
+        "models": {
+          "primary": "opencode-go/deepseek-v4.1-flash",
+          "fallback": "opencode-go/gpt-6-luna"
+        },
+        "language": "auto",
+        "onBlock": "deny"
+      }
+    }
+  ]
+}
