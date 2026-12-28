@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "experimental.tool.auto", "resource": "pre_tool_review_configure:*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "pre_tool_review_release:*", "effect": "deny" }
+  ],
+  "plugins": [
+    {
+      "package": "./local-plugins/opencode-pre-tool-review/0.3.0",
+      "options": {
+        "profile": "strict",
+        "models": {
+          "primary": "opencode/gpt-6-luna-decision",
+          "fallback": "opencode/gemini-decision-2"
+        },
+        "minAllowConfidence": 0.8,
+        "language": "auto"
+      }
+    }
+  ]
+}

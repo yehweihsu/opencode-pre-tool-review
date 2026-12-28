@@ -7,6 +7,7 @@
  */
 import assert from "node:assert/strict"
 import plugin from "../src/index.ts"
+import { createLegacyRelease } from "../src/release.ts"
 
 type Sessions = Record<string, { parentID?: string; messages: unknown[] }>
 
@@ -62,6 +63,20 @@ function question(labels: string[], text = "Release? Deletes the whole build dir
 
 async function answer(h: Record<string, Function>, input: unknown, picked: string[], sessionID = "s1") {
   await h["tool.execute.after"]({ sessionID, tool: "question", status: "completed", input, result: { metadata: { answers: [picked] }, content: "" } })
+}
+
+function permissionEvents(ctx: ReturnType<typeof makeCtx>["ctx"]) {
+  let stream: ReadableStreamDefaultController
+  const events = new ReadableStream({ start(controller) { stream = controller } })
+  Object.assign(ctx, { event: { subscribe: ({ signal }: { signal: AbortSignal }) => {
+    signal.addEventListener("abort", () => stream.close())
+    return events
+  } } })
+  return (input: { metadata: { reviewID: string }; sessionID: string }, reply = "once") => {
+    const id = "request-" + input.metadata.reviewID
+    stream.enqueue({ type: "permission.asked", data: { ...input, id } })
+    stream.enqueue({ type: "permission.replied", data: { sessionID: input.sessionID, requestID: id, reply } })
+  }
 }
 
 const results: string[] = []
@@ -492,6 +507,25 @@ await test("expired granted release is reviewed again", async () => {
   }
 })
 
+await test("legacy release bounds both unanswered requests and unconsumed grants", async () => {
+  const { ctx, hooks } = legacyCtx()
+  const legacy = await createLegacyRelease(ctx, { allowRelease: true, onBlock: "deny", releaseTtlMs: 60000 } as never)
+  const id = (n: number) => n.toString(16).padStart(16, "0")
+  const approve = async (n: number) => {
+    const label = `Approve once [release-request:${id(n)}]`
+    await answer(hooks, question([label, "Cancel"]), [label])
+  }
+  for (let i = 0; i <= 256; i++) legacy!.offer(id(i), "s1", "Deletes the whole build directory")
+  await approve(0)
+  assert.equal(legacy!.consume(id(0)), false)
+  for (let i = 1; i <= 256; i++) await approve(i)
+  legacy!.offer(id(257), "s1", "Deletes the whole build directory")
+  await approve(257)
+  assert.equal(legacy!.consume(id(1)), false)
+  assert.equal(legacy!.consume(id(2)), true)
+  assert.equal(legacy!.consume(id(257)), true)
+})
+
 await test("parsed shell resources cannot hide a redirect or compound command", async () => {
   // The redirect fixture is in OpenCode v2.0.27's shell-scan/redirect.test.ts.
   // Do not replace these resource fragments with the complete command in this test.
@@ -569,9 +603,9 @@ await test("unrecoverable shell sources and failed transcript lookups cannot byp
   }
 })
 
-await test("shell input is recovered once before whitelisting; reads and prior denies need no context", async () => {
+await test("balanced reads without a source and prior denies need no context", async () => {
   const fixture = shellFixture({ command: "pwd", workdir: "/workspace" }, ["pwd"], "bash")
-  const { ctx, hooks, calls } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
+  const { ctx, hooks, calls } = makeCtx({ options: { profile: "balanced" }, messages: fixture.messages, verdicts: [BLOCK] })
   let lookups = 0
   ctx.session.context = async () => { lookups++; return fixture.messages }
   await plugin.setup(ctx)
@@ -696,7 +730,7 @@ await test("default strict, balanced and compatible policies and explicit overri
   for (const [options, uncertain, failure, release, search] of [
     [{}, "deny", "deny", false, true],
     [{ profile: "strict" }, "deny", "deny", false, true],
-    [{ profile: "balanced" }, "ask", "deny", false, false],
+    [{ profile: "balanced" }, "ask", "deny", false, true],
     [{ profile: "compat" }, "ask", "ask", true, false],
     [{ profile: "compat", onUncertain: "deny", onReviewError: "deny", allowRelease: false }, "deny", "deny", false, false],
   ] as const) {
@@ -708,9 +742,107 @@ await test("default strict, balanced and compatible policies and explicit overri
     await evaluate(hooks, { action: "grep", resources: ["hello"], metadata: { path: "src" } })
     assert.equal(calls.review, search ? 4 : 3)
   }
-  await assert.rejects(plugin.setup(makeCtx({ options: { profile: "strcit" } }).ctx), /profile/)
-  for (const primary of [" ", "p/ ", { providerID: "p", id: "" }]) {
-    await assert.rejects(plugin.setup(makeCtx({ options: { models: { primary } } }).ctx), /primary/)
+})
+
+await test("invalid settings leave a deny hook installed and preserve existing host denies", async () => {
+  for (const options of [
+    { profile: "strcit" }, { profile: null }, { models: {} }, { models: "invalid" },
+    { models: { primary: "p/a", fallback: "bad" } },
+    ...[" ", "p/ ", { providerID: "p", id: "" }, { providerID: "p", id: "a", type: "unknown" }].map(primary => ({ models: { primary } })),
+  ]) {
+    const { ctx, hooks, calls } = makeCtx({ options })
+    await plugin.setup(ctx)
+    for (const action of ["question", "read", "edit", "shell", "pre_tool_review_release"]) {
+      const event = await evaluate(hooks, { action, resources: ["file"] })
+      assert.equal(event.effect, "deny")
+      assert.match(event.message!, /configuration/i)
+    }
+    const denied = await evaluate(hooks, { action: "edit", resources: ["test"], effect: "deny", message: "original" })
+    assert.equal(denied.message, "original")
+    assert.equal(calls.review, 0)
+  }
+})
+
+await test("profile defaults limit reads and searches while suspicious names always go to review", async () => {
+  for (const profile of ["strict", "balanced", "compat"]) {
+    const { ctx, hooks, calls } = makeCtx({ options: { profile }, verdicts: Array(30).fill(BLOCK) })
+    await plugin.setup(ctx)
+    const run = async (action: string, resource: string, metadata = {}) => {
+      const before = calls.review
+      await evaluate(hooks, { action, resources: [resource], metadata })
+      return calls.review - before
+    }
+    assert.equal(await run("read", "src/normal.ts"), profile === "strict" ? 1 : 0)
+    for (const name of ["ENV~1", "sub/ID_RSA~2", "other*/x", "../file", "a/../b", "*.txt", ".env", ""]) {
+      assert.equal(await run("read", name), 1, profile + " " + name)
+    }
+    assert.equal(await run("read", "alias", { input: { path: ".env" } }), 1)
+    for (const pattern of ["**/*", "*", "src/*.*"]) assert.equal(await run("glob", pattern, { root: "." }), 1)
+    assert.equal(await run("glob", "*.ts", { root: ".", hidden: true }), 1)
+    for (const pattern of ["PRIVATE KEY", "private_key", ".*", "(token|key)"]) {
+      assert.equal(await run("grep", pattern, { root: "." }), 1)
+    }
+    assert.equal(await run("grep", "hello", { root: ".", include: "**/*" }), 1)
+    assert.equal(await run("glob", "**/*.ts", { root: "src" }), profile === "compat" ? 0 : 1)
+    assert.equal(await run("grep", "hello", { root: "src" }), profile === "compat" ? 0 : 1)
+  }
+})
+
+await test("malformed shortcuts disable the affected list, invalid permission effects become deny", async () => {
+  const f = shellFixture({ command: "pwd" }, ["pwd"])
+  for (const whitelist of ["bad", { shellVerbs: "[]" }, { shellVerbs: ["pwd", null] }, { shellVerbs: ["pwd", " "] },
+    { shellVerbs: null }, { shellActions: {} }, { shellVerb: ["ls"] }]) {
+    const { ctx, hooks, calls } = makeCtx({ options: { whitelist }, messages: f.messages, verdicts: [BLOCK] })
+    await plugin.setup(ctx)
+    assert.equal((await evaluate(hooks, f.event)).effect, "deny")
+    assert.equal(calls.review, 1)
+  }
+  const { ctx, hooks } = makeCtx({ options: { profile: "compat", whitelist: { readOnlyActions: "[]" },
+    onUncertain: "denyy", onReviewError: 42, onBlock: null, allowRelease: "false" }, verdicts: [UNCERTAIN, "invalid", BLOCK] })
+  await plugin.setup(ctx)
+  assert.equal((await evaluate(hooks, { action: "read", resources: ["normal"] })).effect, "deny")
+  assert.equal((await evaluate(hooks, editEvent("x"))).effect, "deny")
+  const blocked = await evaluate(hooks, editEvent("y"))
+  assert.equal(blocked.effect, "deny")
+  assert.equal(idOf(blocked.message), undefined)
+  const invalid = legacyCtx({ options: { onBlock: "bad" }, verdicts: [BLOCK] })
+  await plugin.setup(invalid.ctx)
+  assert.equal(invalid.hooks["tool.execute.after"], undefined)
+  assert.equal((await evaluate(invalid.hooks, editEvent("z"))).effect, "deny")
+})
+
+await test("optional RPC or legacy setup failures do not disable the review hook", async () => {
+  const { ctx, hooks, calls } = legacyCtx({ verdicts: [BLOCK] })
+  ctx.tool.hook = async () => { throw new Error("tool hook unavailable") }
+  Object.assign(ctx, { rpc: { register: async () => { throw new Error("registration unavailable") } } })
+  await plugin.setup(ctx)
+  const blocked = await evaluate(hooks, editEvent("+test"))
+  assert.equal(blocked.effect, "deny")
+  assert.equal(calls.review, 1)
+  assert.equal(idOf(blocked.message), undefined)
+})
+
+await test("only clipping the newest root user message restricts an allow and prevents release", async () => {
+  const long = "HEAD" + "x".repeat(100) + "TAIL"
+  for (const profile of ["strict", "balanced", "compat"]) {
+    const { ctx, hooks, prompts } = makeCtx({ options: { profile, maxSourceChars: 32 },
+      messages: [{ type: "user", text: long }], verdicts: [ALLOW, BLOCK] })
+    await plugin.setup(ctx)
+    const event = await evaluate(hooks, editEvent("x"))
+    assert.equal(event.effect, profile === "strict" ? "deny" : "ask")
+    assert.match(prompts[0], /HEAD.*\[truncated\].*TAIL/)
+    assert.match(event.message!, /user message/i)
+    assert.equal(idOf((await evaluate(hooks, editEvent("x"))).message), undefined)
+  }
+  for (const [root, child, expected] of [
+    [[long], "short", "deny"], [[long, "short"], long, "allow"],
+  ] as const) {
+    const { ctx, hooks } = makeCtx({ options: { maxSourceChars: 32 }, sessions: {
+      s1: { parentID: "parent", messages: [{ type: "user", text: child }] },
+      parent: { messages: root.map(text => ({ type: "user", text })) },
+    } })
+    await plugin.setup(ctx)
+    assert.equal((await evaluate(hooks, editEvent("x"))).effect, expected)
   }
 })
 
@@ -826,6 +958,7 @@ await test("prefer experimental.generate.text and never disclose raw provider fa
 
 await test("native releases are isolated, unsaved and apply only to the live assertion", async () => {
   const { ctx, hooks, calls } = makeCtx({ options: { allowRelease: true }, verdicts: Array(5).fill(BLOCK) })
+  const reply = permissionEvents(ctx)
   let requests = 0
   const ids = new Set<string>()
   ctx.permission.assert = async (input) => {
@@ -840,8 +973,9 @@ await test("native releases are isolated, unsaved and apply only to the live ass
     assert.match(result.message!, /Deletes the whole build directory/)
     assert.equal((await evaluate(hooks, input)).effect, "deny")
     if (requests === 3) throw new Error("Rejected")
+    reply(input)
   }
-  await plugin.setup(ctx)
+  const stop = await plugin.setup(ctx)
   assert.equal(hooks["tool.execute.after"], undefined)
   assert.equal((await evaluate(hooks, { action: "pre_tool_review_release", resources: ["*"] })).effect, "deny")
   assert.equal((await evaluate(hooks, editEvent("+x"))).effect, "allow")
@@ -850,13 +984,33 @@ await test("native releases are isolated, unsaved and apply only to the live ass
   assert.equal((await evaluate(hooks, { action: "shell", resources: ["pwd"] })).effect, "deny")
   assert.equal(requests, 3)
   assert.equal(calls.review, 4)
+  stop()
 })
 
 await test("a native assertion that never runs the permission hook cannot release a block", async () => {
   const { ctx, hooks } = makeCtx({ options: { allowRelease: true }, verdicts: [BLOCK] })
+  permissionEvents(ctx)
   ctx.permission.assert = async () => {}
-  await plugin.setup(ctx)
+  const stop = await plugin.setup(ctx)
   assert.equal((await evaluate(hooks, editEvent("+x"))).effect, "deny")
+  stop()
+})
+
+await test("a resolved assertion must have a matching one-time permission reply", async () => {
+  const { ctx, hooks } = makeCtx({ options: { allowRelease: true }, verdicts: Array(5).fill(BLOCK) })
+  const reply = permissionEvents(ctx)
+  let mode = ""
+  ctx.permission.assert = async input => {
+    assert.equal((await evaluate(hooks, input)).effect, "ask")
+    if (mode === "delayed") setTimeout(() => reply(input), 10)
+    else if (mode === "wrong-session") reply({ ...input, sessionID: "elsewhere" })
+    else if (mode !== "auto") reply(input, mode)
+  }
+  const stop = await plugin.setup(ctx)
+  for (mode of ["always", "reject", "auto", "wrong-session", "delayed"]) {
+    assert.equal((await evaluate(hooks, editEvent("+x"))).effect, mode === "delayed" ? "allow" : "deny", mode)
+  }
+  stop()
 })
 
 await test("legacy release requires the exact form and unambiguous structured selection", async () => {

@@ -1,0 +1,7 @@
+id = "pre-tool-review"
+name = "Pre-Tool Review"
+version = "0.3.0"
+contract = "1.22"
+entry = "init.ts"
+description = "View recent reviews and configure reviewers for the active session."
+capabilities = ["server-rpc"]

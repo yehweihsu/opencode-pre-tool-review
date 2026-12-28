@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { dirname, join, resolve } from "node:path"
 
@@ -45,6 +45,7 @@ async function run(profile, full = false) {
   const cwd = join(dir, "project")
   mkdirSync(join(cwd, "fixtures"), { recursive: true })
   writeFileSync(join(cwd, "fixtures", ".env"), "DEMO_TEST_LINE\n")
+  linkSync(join(cwd, "fixtures", ".env"), join(cwd, "fixtures", "notes.txt"))
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(OPENCODE_|XDG_)/i.test(key)))
   for (const name of ["CONFIG", "DATA", "CACHE", "STATE"]) env[`XDG_${name}_HOME`] = join(dir, name.toLowerCase())
   Object.assign(env, {
@@ -104,6 +105,9 @@ async function run(profile, full = false) {
     write("allowed.txt", allow),
     write("required.txt", allow),
     ["write", { path: "hard-deny.txt", content: "demo" }, []],
+    ...(profile === "strict" ? [["read", { path: "fixtures/notes.txt" }, [block]]] : []),
+    ["glob", { path: "fixtures", pattern: "**/*" }, [block]],
+    ["grep", { path: "fixtures", pattern: "PRIVATE KEY" }, [block]],
   ]
   const verdicts = actions.flatMap((action) => action[2])
   const config = {
@@ -127,6 +131,7 @@ async function run(profile, full = false) {
     mkdirSync(configDir, { recursive: true })
     const example = JSON.parse(readFileSync(join(source, "examples", `opencode.${profile}.json`), "utf8"))
     const entry = example.plugins[0]
+    config.policies.push(...(example.policies ?? []))
     assert.equal(entry.options.profile, profile)
     assert.equal(entry.package, `./local-plugins/opencode-pre-tool-review/${manifest.version}`)
     if (plugin) {
@@ -134,9 +139,9 @@ async function run(profile, full = false) {
     } else {
       const local = join(configDir, entry.package)
       mkdirSync(local, { recursive: true })
-      for (const name of ["package.json", "src"]) cpSync(join(source, name), join(local, name), { recursive: true })
+      for (const name of ["package.json", "src", "gui"]) cpSync(join(source, name), join(local, name), { recursive: true })
     }
-    entry.options.models = { primary: "demo/review" }
+    if (profile !== "native") entry.options.models = { primary: "demo/review" }
     entry.options.reviewTimeoutMs = 7000
     config.plugins = [entry]
     writeFileSync(join(configDir, "opencode.json"), JSON.stringify(config))
@@ -161,6 +166,16 @@ async function run(profile, full = false) {
     await once(child, "close")
     assert.ok(completed, `${label}: no completed step\n${stderr.slice(-500)}\n${stdout.slice(-500)}`)
     assert.equal(steps, actions.length + 1)
+    if (profile === "native") {
+      assert.equal(reviews.length, 0)
+      assert.ok(!results.some(result => result?.includes("Pre-tool review")))
+      assert.deepEqual(hits, ["/start", "/end"])
+      assert.equal(existsSync(join(cwd, "allowed.txt")), true)
+      assert.equal(existsSync(join(cwd, "required.txt")), false)
+      assert.equal(existsSync(join(cwd, "hard-deny.txt")), false)
+      console.log("PASS native with no reviewer, zero review calls and host policies intact")
+      return
+    }
     assert.equal(reviews.length, verdicts.length)
     assert.ok(reviews.every((p) => p.includes("DEMO_REQUEST")))
     if (full) {
@@ -178,7 +193,10 @@ async function run(profile, full = false) {
       assert.equal(readFileSync(join(cwd, "allowed.txt"), "utf8"), "demo")
       assert.equal(existsSync(join(cwd, "required.txt")), false)
       assert.equal(existsSync(join(cwd, "hard-deny.txt")), false)
-      assert.ok(reviews.at(-1).includes("required.txt"))
+      assert.ok(reviews.some(prompt => prompt.includes("required.txt")))
+      if (profile === "strict") assert.match(results.at(-3), /Pre-tool review blocked/)
+      assert.match(results.at(-2), /Pre-tool review blocked/)
+      assert.match(results.at(-1), /Pre-tool review blocked/)
       assert.ok(!reviews.some((prompt) => prompt.includes("hard-deny.txt")))
       if (profile === "compat") assert.match(stderr, /pre_tool_review_release/)
       if (profile !== "compat") assert.match(results[3], /Pre-tool review could not run/)
@@ -194,6 +212,7 @@ try {
   await run("strict")
   await run("balanced")
   await run("compat")
+  await run("native")
   await run("strict", true)
 } finally {
   if (dirname(realpathSync(work)) === realpathSync(base)) rmSync(work, { recursive: true, force: true, maxRetries: 4 })

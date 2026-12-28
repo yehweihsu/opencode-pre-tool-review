@@ -1,6 +1,12 @@
 import type { Config, Ctx, PermissionEvent } from "./index.ts"
 
-export const RELEASE_ACTION = "pre_tool_review_release"
+const MAX_LEGACY_ENTRIES = 256
+
+function remember<T>(items: Map<string, T>, id: string, entry: T) {
+  items.delete(id)
+  if (items.size >= MAX_LEGACY_ENTRIES) items.delete(items.keys().next().value!)
+  items.set(id, entry)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -30,45 +36,6 @@ function stableStringify(value: unknown): string {
   return `{${entries.join(",")}}`
 }
 
-/** A live assertion applies only to the suspended operation. No agent-provided question, saved
- * pattern, or transferable approval is needed. Never assert the original action from its own hook. */
-function nativeRelease(ctx: Ctx) {
-  const challenges = new Map<string, { sessionID: string; message: string }>()
-  return {
-    evaluate(event: PermissionEvent) {
-      const id = event.metadata?.reviewID
-      const pending = typeof id === "string" ? challenges.get(id) : undefined
-      if (typeof id !== "string" || !pending || event.sessionID !== pending.sessionID) {
-        event.effect = "deny"
-        return
-      }
-      challenges.delete(id)
-      event.effect = "ask"
-      event.message = pending.message
-    },
-    async confirm(event: PermissionEvent, message: string) {
-      const reviewID = crypto.randomUUID()
-      challenges.set(reviewID, { sessionID: event.sessionID, message })
-      try {
-        await ctx.permission.assert!({
-          action: RELEASE_ACTION,
-          agent: event.agent,
-          sessionID: event.sessionID,
-          source: event.source,
-          resources: event.resources.map((resource) => `${event.action}:${resource}`),
-          metadata: { required: true, reviewID },
-        })
-        // No confirmation if the host resolved the assertion without running our evaluate hook.
-        return !challenges.has(reviewID)
-      } catch {
-        return false
-      } finally {
-        challenges.delete(reviewID)
-      }
-    },
-  }
-}
-
 // Compatibility for old V2 hosts with no permission.assert. Only accept the exact, fixed form and
 // one structured answer. A free-form question transcript cannot prove what the user selected.
 function question(id: string, description: string) {
@@ -88,7 +55,7 @@ async function legacyRelease(ctx: Ctx, ttl: number) {
   const granted = new Map<string, number>()
   function prune() {
     const now = Date.now()
-    const expired = (time: number) => now < time || now - time > ttl
+    const expired = (time: number) => now < time || now - time >= ttl
     for (const [id, block] of pending) if (expired(block.time)) pending.delete(id)
     for (const [id, time] of granted) if (expired(time)) granted.delete(id)
   }
@@ -115,7 +82,7 @@ async function legacyRelease(ctx: Ctx, ttl: number) {
     if (!Array.isArray(answers) || answers.length !== 1 || !Array.isArray(answers[0])) return
     if (answers[0].length !== 1 || answers[0][0] !== label) return
     pending.delete(id)
-    granted.set(id, Date.now())
+    remember(granted, id, Date.now())
   })
 
   return {
@@ -129,15 +96,15 @@ async function legacyRelease(ctx: Ctx, ttl: number) {
       return granted.delete(id)
     },
     offer(id: string, sessionID: string, description: string) {
-      pending.set(id, { sessionID, description, time: Date.now() })
+      prune()
+      remember(pending, id, { sessionID, description, time: Date.now() })
       return "To request approval once, call question with exactly this input, then retry the identical operation only if approved:\n" +
         JSON.stringify({ questions: [question(id, description)] })
     },
   }
 }
 
-export async function createReleases(ctx: Ctx, config: Config) {
-  if (!config.allowRelease || config.onBlock !== "deny") return {}
-  if (ctx.permission.assert) return { native: nativeRelease(ctx) }
-  return { legacy: await legacyRelease(ctx, config.releaseTtlMs) }
+export async function createLegacyRelease(ctx: Ctx, config?: Config) {
+  if (ctx.permission.assert || !config?.allowRelease || config.onBlock !== "deny") return
+  return legacyRelease(ctx, config.releaseTtlMs)
 }

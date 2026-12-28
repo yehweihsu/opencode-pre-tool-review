@@ -1,0 +1,68 @@
+// Portable JSON schemas are consumed directly by the server and the TUI.
+export const profiles = ["strict", "balanced", "compat", "native"] as const
+export type Profile = typeof profiles[number]
+export type ModelOption = { id: string; name: string; type: "chat" | "decision" }
+export type Settings = { profile: Profile; primary: string; fallback: string; minAllowConfidence: number }
+export type Entry = {
+  at: number
+  action: string
+  result: "allow" | "block" | "uncertain" | "error"
+  effect: "allow" | "ask" | "deny"
+  model: string
+  probability?: number
+  confidence?: number
+}
+export type Status = Settings & {
+  sessionID: string
+  error?: string
+  warnings: string[]
+  custom: boolean
+  editable: boolean
+  recent: Entry[]
+}
+export type Change = { sessionID: string; key: keyof Settings | "reset"; value: string }
+export type ChangeResult = { ok: boolean; message: string }
+const sessionID = { type: "string", maxLength: 256 }
+const status = {
+  type: "object",
+  required: ["sessionID", "profile", "primary", "fallback", "minAllowConfidence", "custom", "editable", "recent", "warnings"],
+  properties: {
+    sessionID, profile: { enum: profiles }, primary: { type: "string" }, fallback: { type: "string" },
+    minAllowConfidence: { type: "number", minimum: 0, maximum: 1 },
+    error: { type: "string" }, warnings: { type: "array", items: { type: "string" } },
+    custom: { type: "boolean" }, editable: { type: "boolean" },
+    recent: { type: "array", items: { type: "object" } },
+  },
+}
+
+export const ReviewRpc = {
+  id: "pre-tool-review",
+  methods: {
+    status: {
+      input: { type: "object", properties: { sessionID }, required: ["sessionID"], additionalProperties: false },
+      output: status,
+    },
+    models: {
+      input: { type: "object", properties: {}, additionalProperties: false },
+      output: { type: "array", items: {
+        type: "object", properties: { id: { type: "string" }, name: { type: "string" }, type: { enum: ["chat", "decision"] } },
+        required: ["id", "name", "type"], additionalProperties: false,
+      } },
+    },
+    change: {
+      input: {
+        type: "object", additionalProperties: false, required: ["sessionID", "key", "value"],
+        properties: {
+          sessionID: { ...sessionID, minLength: 1 }, key: { enum: ["profile", "primary", "fallback", "minAllowConfidence", "reset"] },
+          value: { type: "string", maxLength: 512 },
+        },
+      },
+      output: { type: "object", required: ["ok", "message"], properties: { ok: { type: "boolean" }, message: { type: "string" } } },
+    },
+  },
+  events: {
+    updated: { schema: { type: "object", properties: { sessionID }, required: ["sessionID"], additionalProperties: false } },
+  },
+} as const
+
+export default ReviewRpc

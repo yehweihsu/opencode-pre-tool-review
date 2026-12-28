@@ -1,0 +1,8 @@
+{
+  "extends": "./node_modules/@opencode/plugin/gui-experimental/tsconfig.json",
+  "include": ["gui/**/*.ts"],
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "noUncheckedIndexedAccess": true
+  }
+}

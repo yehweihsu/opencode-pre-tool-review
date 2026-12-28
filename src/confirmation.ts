@@ -1,0 +1,114 @@
+import type { Ctx, PermissionEvent } from "./index.ts"
+
+export const RELEASE_ACTION = "pre_tool_review_release"
+export const CONFIGURE_ACTION = "pre_tool_review_configure"
+type Action = typeof RELEASE_ACTION | typeof CONFIGURE_ACTION
+type Challenge = {
+  action: Action
+  sessionID: string
+  message: string
+  evaluated: boolean
+  requestID?: string
+  finish: (approved: boolean) => void
+}
+
+// An assertion can also resolve when the host auto-allows it. Require a matching prompt
+// and a one-time reply, in addition to the successful assertion for this suspended call.
+export function confirmations(ctx: Ctx) {
+  const challenges = new Map<string, Challenge>()
+  const requests = new Map<string, Challenge>()
+  const controller = new AbortController()
+  let listening = false
+
+  async function watch(deleted: (id: string) => void) {
+    if (!ctx.event?.subscribe || !ctx.permission.assert) return
+    const signal = controller.signal
+    try {
+      const events = ctx.event.subscribe({ types: ["permission.asked", "permission.replied", "session.deleted"], signal })
+      listening = true
+      for await (const event of events) {
+        if (signal.aborted) return
+        if (event.type === "session.deleted") {
+          const id = event.data.sessionID
+          deleted(id)
+          for (const pending of challenges.values()) if (pending.sessionID === id) pending.finish(false)
+        } else if (event.type === "permission.asked") {
+          const data = event.data
+          const id = data.metadata?.reviewID
+          const pending = typeof id === "string" ? challenges.get(id) : undefined
+          if (!pending?.evaluated || pending.sessionID !== data.sessionID || pending.action !== data.action) continue
+          if (pending.requestID || data.metadata?.required !== true || data.save?.length) {
+            pending.finish(false)
+            continue
+          }
+          pending.requestID = data.id
+          requests.set(data.id, pending)
+        } else if (event.type === "permission.replied") {
+          const pending = requests.get(event.data.requestID)
+          if (pending && pending.sessionID === event.data.sessionID) pending.finish(event.data.reply === "once")
+        }
+      }
+    } catch {
+      // A lost event stream must never turn an unseen reply into approval.
+    } finally {
+      listening = false
+      for (const pending of challenges.values()) pending.finish(false)
+      if (!signal.aborted) console.warn("[pre-tool-review] Confirmation events unavailable. Session changes and releases are disabled.")
+    }
+  }
+
+  return {
+    start(deleted: (id: string) => void) {
+      void watch(deleted)
+      return () => controller.abort()
+    },
+    available: () => listening && !controller.signal.aborted,
+    evaluate(event: PermissionEvent, reviewing: boolean) {
+      if (event.action !== RELEASE_ACTION && event.action !== CONFIGURE_ACTION) return false
+      const id = event.metadata?.reviewID
+      const pending = typeof id === "string" ? challenges.get(id) : undefined
+      // Native mode has no opinion on unrelated permission events, including plugin-like names.
+      if (!pending && !reviewing) return false
+      if (!pending || pending.evaluated || pending.action !== event.action ||
+          pending.sessionID !== event.sessionID || event.metadata?.required !== true) {
+        event.effect = "deny"
+      } else {
+        pending.evaluated = true
+        event.effect = "ask"
+        event.message = pending.message
+      }
+      return true
+    },
+    async confirm(action: Action, event: Pick<PermissionEvent, "sessionID" | "action" | "resources" | "source" | "agent">, message: string) {
+      if (!ctx.permission.assert || !listening || controller.signal.aborted) return false
+      const reviewID = crypto.randomUUID()
+      let finish!: Challenge["finish"]
+      const replied = new Promise<boolean>(resolve => { finish = resolve })
+      const pending: Challenge = { sessionID: event.sessionID, action, message, evaluated: false, finish }
+      challenges.set(reviewID, pending)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await ctx.permission.assert({
+          action,
+          ...(event.agent !== undefined ? { agent: event.agent } : {}),
+          sessionID: event.sessionID,
+          ...(event.source !== undefined ? { source: event.source } : {}),
+          resources: event.resources.map(resource => event.action + ":" + resource),
+          metadata: { required: true, reviewID },
+        })
+        if (!pending.evaluated || !listening || controller.signal.aborted) return false
+        // Only bound late event delivery after the host finishes waiting for the user.
+        timer = setTimeout(() => pending.finish(false), 1500)
+        return await replied
+      } catch {
+        return false
+      } finally {
+        clearTimeout(timer)
+        challenges.delete(reviewID)
+        if (pending.requestID) requests.delete(pending.requestID)
+      }
+    },
+  }
+}
+
+export type Confirmations = ReturnType<typeof confirmations>
