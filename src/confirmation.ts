@@ -1,3 +1,4 @@
+import type { Messages } from "../gui/i18n/index.ts"
 import type { Ctx, PermissionEvent } from "./index.ts"
 
 export const RELEASE_ACTION = "pre_tool_review_release"
@@ -12,9 +13,25 @@ type Challenge = {
   finish: (approved: boolean) => void
 }
 
+// Some host APIs (including permission.assert) do not take a signal. Stop waiting locally,
+// keeping rejection handlers on the host promise even if it settles after cancellation.
+export async function cancellable<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted()
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener("abort", abort, { once: true })
+  })
+  try {
+    return await Promise.race([cancelled, start()])
+  } finally {
+    signal.removeEventListener("abort", abort)
+  }
+}
+
 // An assertion can also resolve when the host auto-allows it. Require a matching prompt
 // and a one-time reply, in addition to the successful assertion for this suspended call.
-export function confirmations(ctx: Ctx) {
+export function confirmations(ctx: Ctx, t: Messages) {
   const challenges = new Map<string, Challenge>()
   const requests = new Map<string, Challenge>()
   const controller = new AbortController()
@@ -53,7 +70,7 @@ export function confirmations(ctx: Ctx) {
     } finally {
       listening = false
       for (const pending of challenges.values()) pending.finish(false)
-      if (!signal.aborted) console.warn("[pre-tool-review] Confirmation events unavailable. Session changes and releases are disabled.")
+      if (!signal.aborted) console.warn("[pre-tool-review]", t.config.events)
     }
   }
 
@@ -79,27 +96,36 @@ export function confirmations(ctx: Ctx) {
       }
       return true
     },
-    async confirm(action: Action, event: Pick<PermissionEvent, "sessionID" | "action" | "resources" | "source" | "agent">, message: string) {
-      if (!ctx.permission.assert || !listening || controller.signal.aborted) return false
+    async confirm(action: Action, event: Pick<PermissionEvent, "sessionID" | "action" | "resources" | "source" | "agent">,
+      message: string, cancellation?: AbortSignal) {
+      if (!ctx.permission.assert || !listening || controller.signal.aborted || cancellation?.aborted) return false
+      const stop = new AbortController()
+      const signal = AbortSignal.any([controller.signal, stop.signal, ...(cancellation ? [cancellation] : [])])
       const reviewID = crypto.randomUUID()
       let finish!: Challenge["finish"]
       const replied = new Promise<boolean>(resolve => { finish = resolve })
-      const pending: Challenge = { sessionID: event.sessionID, action, message, evaluated: false, finish }
+      const pending: Challenge = {
+        sessionID: event.sessionID, action, message, evaluated: false,
+        finish(approved) {
+          if (!approved) stop.abort()
+          finish(approved)
+        },
+      }
       challenges.set(reviewID, pending)
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
-        await ctx.permission.assert({
+        await cancellable(signal, () => ctx.permission.assert!({
           action,
           ...(event.agent !== undefined ? { agent: event.agent } : {}),
           sessionID: event.sessionID,
           ...(event.source !== undefined ? { source: event.source } : {}),
           resources: event.resources.map(resource => event.action + ":" + resource),
           metadata: { required: true, reviewID },
-        })
-        if (!pending.evaluated || !listening || controller.signal.aborted) return false
+        }))
+        if (!pending.evaluated || !listening || signal.aborted) return false
         // Only bound late event delivery after the host finishes waiting for the user.
         timer = setTimeout(() => pending.finish(false), 1500)
-        return await replied
+        return await cancellable(signal, () => replied) && !signal.aborted
       } catch {
         return false
       } finally {

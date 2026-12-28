@@ -1,3 +1,4 @@
+import { messages, type Messages } from "../gui/i18n/index.ts"
 import type { Plugin } from "@opencode/plugin"
 import { controls } from "./control.ts"
 import { createCatalog, decisionRequest, modelID, parseDecision, ReviewFailure } from "./decision.ts"
@@ -16,7 +17,7 @@ export interface Config {
   minAllowConfidence: number
   primary: ModelRef
   fallback?: ModelRef
-  /** Language of the reviewer's description/reason. "auto" follows the most recent user message. */
+  /** Explicit language tag or "auto" for the host language when available. */
   language: string
   onBlock: Effect
   onUncertain: Effect
@@ -83,18 +84,21 @@ export interface Ctx {
   }
   session: {
     context: (input: { sessionID: string }) => Promise<readonly unknown[]>
-    get: (input: { sessionID: string }) => Promise<{ parentID?: string }>
+    get: (input: { sessionID: string }) => Promise<{
+      id: string; parentID?: string; projectID?: string; location?: { directory: string }
+    }>
   }
   experimental?: { generate?: Generator; terminal?: unknown }
   generate?: Generator
-  location?: { project?: { id?: string } }
+  location?: { project?: { id?: string }; directory?: string }
 }
 
 // ------------------------------------------------------------------------------------------------
 // Defaults
 // ------------------------------------------------------------------------------------------------
 
-/** Only recognized flags may skip review. Output files, editors and external diff drivers do not. */
+/** Only an explicit statistics format can suppress the default patch for a diff shortcut. */
+const DIFF_STATS = new Set(["--stat", "--numstat", "--shortstat"])
 const DIFF_READ_FLAGS = [
   "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--summary",
   "--no-ext-diff", "--no-textconv", "--no-patch", "--color", "--no-color",
@@ -104,19 +108,16 @@ const GIT_READ_FLAGS: Record<string, ReadonlySet<string>> = {
     "-s", "--short", "-b", "--branch", "-sb", "-bs", "--porcelain", "--show-stash",
     "--ahead-behind", "--no-ahead-behind", "--ignored", "-z",
   ]),
-  diff: new Set([
-    ...DIFF_READ_FLAGS, "--check", "--cached", "--staged", "--no-renames", "--exit-code", "--quiet",
-    "-w", "--ignore-all-space", "--ignore-space-change", "--ignore-space-at-eol", "-b",
-  ]),
+  // log, show, shortlog and blame require explicit opt-in, even with --stat.
   log: new Set([
     ...DIFF_READ_FLAGS, "--oneline", "--graph", "--all", "--decorate", "--no-decorate", "--reverse",
     "--first-parent", "--merges", "--no-merges",
   ]),
   show: new Set([...DIFF_READ_FLAGS, "--oneline"]),
   branch: new Set([
-    "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "--no-color",
+    "--list", "-l", "-a", "--all", "-r", "--remotes", "--show-current", "--no-color",
   ]),
-  remote: new Set(["-v", "--verbose"]),
+  remote: new Set(),
   "ls-files": new Set([
     "--cached", "-c", "--deleted", "-d", "--modified", "-m", "--others", "-o", "--ignored", "-i",
     "--stage", "-s", "--unmerged", "-u", "--exclude-standard", "--error-unmatch", "--full-name", "-z",
@@ -134,7 +135,12 @@ const GIT_READ_FLAGS: Record<string, ReadonlySet<string>> = {
 }
 
 function isReadOnlyGit(subcommand: string, args: readonly string[]): boolean {
-  const flags = GIT_READ_FLAGS[subcommand]
+  if (subcommand === "diff") {
+    // No positional revisions, paths, --check, patch switches or other output modifiers.
+    return args.some(arg => DIFF_STATS.has(arg)) &&
+      args.every(arg => DIFF_STATS.has(arg) || arg === "--cached" || arg === "--staged")
+  }
+  const flags = Object.hasOwn(GIT_READ_FLAGS, subcommand) ? GIT_READ_FLAGS[subcommand] : undefined
   // A custom whitelist entry is an explicit trust choice, but arguments still require review.
   if (!flags) return args.length === 0
   // `git branch name` creates a branch; a pattern is read-only only with an explicit --list.
@@ -148,7 +154,7 @@ function isReadOnlyGit(subcommand: string, args: readonly string[]): boolean {
       if (subcommand === "log") return /^-\d+$/.test(arg) || /^--max-count=\d+$/.test(arg)
       return false
     }
-    if (subcommand === "remote") return false
+    if (["remote", "ls-files", "status"].includes(subcommand)) return false
     if (subcommand === "branch") return listsBranches
     // Wildcards can name a credential file without spelling it out (`git blame .e*`).
     return !GLOB.test(arg)
@@ -224,9 +230,16 @@ function isSimpleReadOnlyShell(config: Config, command: string): boolean {
   }
   // Wildcards and Windows 8.3 short names (`type ENV~1`) can name a credential file indirectly.
   if (tokens.some((token) => GLOB.test(token))) return false
+  // Limit directory listings to the current directory and a small set of display flags.
+  if (["ls", "dir", "gci", "get-childitem"].includes(head)) {
+    return config.shellVerbs.has(head) && tokens.slice(1).every(arg => /^-[laAh]+$/.test(arg))
+  }
   // POSIX date and hostname accept arguments that change system state.
   if (head === "date" || head === "hostname") return config.shellVerbs.has(head) && tokens.length === 1
-  if (!DEFAULT_SHELL_VERBS.includes(head)) return config.shellVerbs.has(head) && tokens.length === 1
+  // File readers are opt-in only. Preserve argument support for explicitly trusted verbs.
+  if (!DEFAULT_SHELL_VERBS.includes(head) && !["cat", "gc", "get-content", "type"].includes(head)) {
+    return config.shellVerbs.has(head) && tokens.length === 1
+  }
   return config.shellVerbs.has(head)
 }
 
@@ -251,9 +264,10 @@ function isWhitelisted(config: Config, event: PermissionEvent, toolInput: unknow
     // Older OpenCode can report `pwd && cat > output file` as ["pwd", "cat"]. Only a
     // recovered, single simple command matching its resource may skip review.
     if (command === undefined || resources.length !== 1 || resources[0]?.trim() !== command.trim()) return false
-    // A relative filename may be harmless while its explicit working directory is sensitive.
-    if (isRecord(toolInput) && toolInput.workdir !== undefined &&
-        (typeof toolInput.workdir !== "string" || !ordinaryPath(toolInput.workdir))) return false
+    // A friendly directory name cannot establish the target of a junction or symlink.
+    for (const data of [toolInput, metadata, metadata?.input]) {
+      if (isRecord(data) && data.workdir !== undefined && data.workdir !== ".") return false
+    }
     return isSimpleReadOnlyShell(config, command)
   }
   const search = action === "grep" || action === "glob"
@@ -283,30 +297,30 @@ function parseVerdict(text: string): { decision: Decision; description: string; 
   try {
     value = JSON.parse(text)
   } catch {
-    throw new ReviewFailure("reviewer returned invalid JSON")
+    throw new ReviewFailure("json")
   }
-  if (!isRecord(value)) throw new ReviewFailure("reviewer must return one JSON object")
+  if (!isRecord(value)) throw new ReviewFailure("object")
   // JSON.parse silently keeps the last duplicate. The accepted schema is flat, so count member
   // names in the already validated JSON, consuming entire quoted strings including escapes.
   const keys = Object.keys(value)
   const members = [...text.matchAll(/"(?:[^"\\]|\\.)*"\s*(:)?/g)].filter((token) => token[1])
   if (members.length !== keys.length || keys.some((key) =>
     !["decision", "description", "reason"].includes(key) || typeof value[key] !== "string"
-  )) throw new ReviewFailure("reviewer returned duplicate or unexpected fields")
+  )) throw new ReviewFailure("fields")
   if (value.decision !== "allow" && value.decision !== "block" && value.decision !== "uncertain") {
-    throw new ReviewFailure("reviewer returned an invalid decision")
+    throw new ReviewFailure("decision")
   }
   const description = typeof value.description === "string" ? value.description.trim() : ""
   const reason = typeof value.reason === "string" ? value.reason.trim() : ""
   if (value.decision !== "allow" && (!description || !reason)) {
-    throw new ReviewFailure("reviewer returned a non-allow decision without a description and reason")
+    throw new ReviewFailure("explanation")
   }
   return { decision: value.decision, description, reason }
 }
 
-function languageDirective(language: string): string {
-  if (language.toLowerCase() !== "auto") return `Write "description" and "reason" in ${language}.`
-  return `Write "description" and "reason" in the same language as the most recent user message below. If several languages appear, use the dominant language of that message. If no user message is available, use English.`
+function languageDirective(language: string) {
+  const name = messages(language).reviewerLanguage
+  return 'Write "description" and "reason" in ' + name + "."
 }
 
 function buildPrompt(config: Config, input: DecisionEvidence): string {
@@ -347,6 +361,7 @@ async function review(config: Config, ctx: Ctx, catalog: Catalog, input: Decisio
   ]
   if (config.fallback) attempts.push({ model: config.fallback, fallback: true })
 
+  const t = messages(config.language)
   const errors: string[] = []
   for (const attempt of attempts) {
     try {
@@ -354,11 +369,13 @@ async function review(config: Config, ctx: Ctx, catalog: Catalog, input: Decisio
       return { ...parsed, model: modelID(attempt.model), viaFallback: attempt.fallback }
     } catch (error) {
       const label = `${attempt.model.providerID}/${attempt.model.id}`
-      errors.push(`${label}: ${error instanceof ReviewFailure ? error.message : "model request failed"}`)
+      const key = error instanceof ReviewFailure ? error.key : "request"
+      const reason = key === "timeout" ? t.review.timeout(config.reviewTimeoutMs) : t.failure[key]
+      errors.push(label + ": " + reason)
     }
   }
 
-  throw new Error(`no reviewer available (${errors.join(" | ")})`)
+  throw new Error(t.review.unavailable + " (" + errors.join(" | ") + ")")
 }
 
 /**
@@ -372,7 +389,7 @@ async function generateWithTimeout(ctx: Ctx, catalog: Catalog, config: Config, m
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       controller.abort()
-      reject(new ReviewFailure(`timed out after ${timeoutMs} ms`))
+      reject(new ReviewFailure("timeout"))
     }, timeoutMs)
   })
   async function request() {
@@ -381,12 +398,12 @@ async function generateWithTimeout(ctx: Ctx, catalog: Catalog, config: Config, m
     signal.throwIfAborted()
     if (kind === "decision") {
       const generator = ctx.experimental?.generate
-      if (!generator?.decisions) throw new ReviewFailure("Decisions API unavailable")
+      if (!generator?.decisions) throw new ReviewFailure("decisions")
       const result = await generator.decisions(decisionRequest(model, input), { signal })
       return parseDecision(result, config.language, input, config.minAllowConfidence)
     }
     const generator = ctx.experimental?.generate?.text ? ctx.experimental.generate : ctx.generate
-    if (!generator) throw new ReviewFailure("text generation unavailable")
+    if (!generator) throw new ReviewFailure("text")
     const result = await generator.text({
       model: { providerID: model.providerID, id: model.id }, prompt: buildPrompt(config, input),
     }, { signal })
@@ -410,10 +427,10 @@ function maySkipPrompt(event: PermissionEvent, input: unknown): boolean {
     (typeof event.metadata?.url === "string" && event.metadata.url.split("#")[0] !== original)
 }
 
-function setEffect(event: PermissionEvent, effect: Effect, message: string, noPrompt: boolean) {
+function setEffect(event: PermissionEvent, effect: Effect, message: string, noPrompt: boolean, t: Messages) {
   const unsafeAsk = effect === "ask" && noPrompt
   event.effect = unsafeAsk ? "deny" : effect
-  event.message = unsafeAsk ? message + " Cannot confirm a possible redirect. Request denied." : message
+  event.message = unsafeAsk ? message + " " + t.review.redirect : message
 }
 
 export default {
@@ -421,13 +438,14 @@ export default {
   async setup(rawCtx) {
     const ctx: Ctx = rawCtx
     const base = normalizeOptions(rawCtx.options)
-    if (base.error) console.error("[pre-tool-review]", base.error)
-    for (const warning of base.warnings) console.warn("[pre-tool-review]", warning)
+    const t = messages(base.language)
+    if (base.error) console.error("[pre-tool-review]", base.error(t))
+    for (const warning of base.warnings) console.warn("[pre-tool-review]", warning(t))
     const catalog = createCatalog(ctx)
-    const approvals = confirmations(ctx)
+    const approvals = confirmations(ctx, t)
     const ui = controls(ctx, base, next => normalizeOptions(rawCtx.options, next), catalog, approvals)
     const legacy = await createLegacyRelease(ctx, base.config).catch(() => {
-      console.warn("[pre-tool-review] Legacy release unavailable. Blocks cannot be released.")
+      console.warn("[pre-tool-review]", t.config.legacy)
       return undefined
     })
 
@@ -436,7 +454,7 @@ export default {
       const { config, settings, error } = ui.current(event.sessionID)
       if (error || (!config && settings.profile !== "native")) {
         event.effect = "deny"
-        event.message = error ?? "Pre-tool review configuration unavailable."
+        event.message = error?.(t) ?? t.config.unavailable
         return
       }
       if (approvals.evaluate(event, !!config)) return
@@ -482,7 +500,7 @@ export default {
         verdict = await review(config, ctx, catalog, evidence)
       } catch (error) {
         setEffect(event, config.onReviewError,
-          `Pre-tool review could not run for "${event.action}". ${error instanceof Error ? error.message : "Review failed"}`, noPrompt)
+          t.review.failed(event.action) + " " + (error instanceof Error ? error.message : t.failure.request), noPrompt, t)
         ui.record(event.sessionID, { at: Date.now(), action: event.action, result: "error", effect: event.effect, model: "" })
         return
       }
@@ -493,30 +511,28 @@ export default {
       })
       if (verdict.decision === "allow") {
         if (incomplete) {
-          const reason = intent.latestTruncated ? "latest user message was truncated" : "incomplete or truncated input"
-          setEffect(event, config.onUncertain, `Pre-tool review: ${reason} for "${event.action}".`, noPrompt)
+          const reason = intent.latestTruncated ? t.review.truncated : t.review.incomplete
+          setEffect(event, config.onUncertain, t.review.insufficient(event.action, reason), noPrompt, t)
         } else if (noPrompt && event.effect === "ask") {
-          setEffect(event, "ask", event.message ?? "Approval required.", true)
+          setEffect(event, "ask", event.message ?? t.review.approval, true, t)
         }
         record(incomplete ? "uncertain" : "allow")
         return
       }
 
-      const suffix = verdict.viaFallback ? " [fallback reviewer]" : ""
       const blocked = verdict.decision === "block"
-      const headline = blocked ? "blocked" : "is uncertain about"
-      let message = `Pre-tool review ${headline} "${event.action}"${suffix}: ${verdict.description} Reason: ${verdict.reason}`
+      let message = t.review.verdict(blocked, event.action, verdict.viaFallback, verdict.description, verdict.reason)
       if (blocked && releasable) {
         if (await approvals.confirm(RELEASE_ACTION, event, message)) return record("block")
         if (legacy && id) message += "\n\n" + legacy.offer(id, event.sessionID, verdict.description)
       }
-      setEffect(event, blocked ? config.onBlock : config.onUncertain, message, noPrompt)
+      setEffect(event, blocked ? config.onBlock : config.onUncertain, message, noPrompt, t)
       record(verdict.decision)
     })
     try {
       await ui.register()
     } catch {
-      console.warn("[pre-tool-review] Session controls unavailable. Keeping the permission hook active.")
+      console.warn("[pre-tool-review]", t.config.controls)
     }
     return approvals.start(ui.deleted)
   },

@@ -1,3 +1,4 @@
+import { messages, type Messages } from "../gui/i18n/index.ts"
 import type { Config, Ctx, PermissionEvent } from "./index.ts"
 
 const MAX_LEGACY_ENTRIES = 256
@@ -38,18 +39,18 @@ function stableStringify(value: unknown): string {
 
 // Compatibility for old V2 hosts with no permission.assert. Only accept the exact, fixed form and
 // one structured answer. A free-form question transcript cannot prove what the user selected.
-function question(id: string, description: string) {
+function question(id: string, description: string, t: Messages["legacy"]) {
   return {
-    header: "Release",
-    question: `Release? ${description}`,
+    header: t.header,
+    question: t.question + " " + description,
     options: [
-      { label: `Approve once [release-request:${id}]`, description: "" },
-      { label: "Cancel", description: "" },
+      { label: `${t.once} [release-request:${id}]`, description: "" },
+      { label: t.cancel, description: "" },
     ],
   }
 }
 
-async function legacyRelease(ctx: Ctx, ttl: number) {
+async function legacyRelease(ctx: Ctx, ttl: number, t: Messages["legacy"]) {
   const key = await createIdKey()
   const pending = new Map<string, { sessionID: string; description: string; time: number }>()
   const granted = new Map<string, number>()
@@ -69,12 +70,13 @@ async function legacyRelease(ctx: Ctx, ttl: number) {
     const options = item.options
     if (!Array.isArray(options) || options.length !== 2 || !isRecord(options[0])) return
     const label = options[0].label
-    const id = typeof label === "string" && /^Approve once \[release-request:([0-9a-f]{16})\]$/.exec(label)?.[1]
+    const id = typeof label === "string" && / \[release-request:([0-9a-f]{16})\]$/.exec(label)?.[1]
     if (!id) return
     prune()
     const block = pending.get(id)
     if (!block || event.sessionID !== block.sessionID) return
-    const expected = question(id, block.description)
+    // The token only locates the challenge. All translated fields must match exactly below.
+    const expected = question(id, block.description, t)
     if (item.header !== expected.header || item.question !== expected.question) return
     if (!options.every((opt, i) => isRecord(opt) && opt.label === expected.options[i]?.label && opt.description === "")) return
     const metadata = event.result?.metadata
@@ -98,13 +100,13 @@ async function legacyRelease(ctx: Ctx, ttl: number) {
     offer(id: string, sessionID: string, description: string) {
       prune()
       remember(pending, id, { sessionID, description, time: Date.now() })
-      return "To request approval once, call question with exactly this input, then retry the identical operation only if approved:\n" +
-        JSON.stringify({ questions: [question(id, description)] })
+      return t.instruction + "\n" +
+        JSON.stringify({ questions: [question(id, description, t)] })
     },
   }
 }
 
 export async function createLegacyRelease(ctx: Ctx, config?: Config) {
   if (ctx.permission.assert || !config?.allowRelease || config.onBlock !== "deny") return
-  return legacyRelease(ctx, config.releaseTtlMs)
+  return legacyRelease(ctx, config.releaseTtlMs, messages(config.language).legacy)
 }

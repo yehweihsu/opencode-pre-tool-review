@@ -6,12 +6,24 @@ respects OpenCode's permission rules and prompts.
 
 [First-time setup](#first-time-setup) · [Upgrade from 0.2.0](#upgrade-from-020) ·
 [Profiles](#profiles) · [Session controls](#session-controls) · [Model types](#model-type-detection) ·
-[Confidence](#minimum-confidence) · [All options](#options)
+[Confidence](#minimum-confidence) · [Language](#language) · [All options](#options)
+
+## Changes since 0.3.0
+
+- **Review coverage.** All three review profiles now send `read`, `glob`, `grep`, shell file readers
+  and Git commands that print file contents to review by default. Check for explicit
+  [whitelist overrides](#whitelist-behavior) before relying on these defaults. Expect more
+  model requests, greater latency and more paths and command arguments sent to your provider.
+- **Language.** Copy the complete `gui/` directory, including `gui/i18n/`, even for a terminal-only
+  install. Update the client and server together. Set [`language`](#language) to `"zh-Hans"`
+  for Simplified Chinese across the plugin. Other explicit language tags fall back to English.
+- **Session controls.** Cancelling a settings RPC frees the session for another change.
+  Approving an old prompt later cannot apply that cancelled change.
 
 ## Upgrade from 0.2.0
 
 1. For a local install, copy `package.json`, `src/` and the new `gui/` directory into
-   `local-plugins/opencode-pre-tool-review/0.3.0` beside your OpenCode configuration.
+   `local-plugins/opencode-pre-tool-review/0.3.1` beside your OpenCode configuration.
    For a GitHub install, update the pinned revision once it is available.
 2. Update the **existing** plugin entry's `package` path or revision. Keep your profile,
    reviewer IDs and other options. The new confidence threshold defaults to off. Merge the two
@@ -20,10 +32,8 @@ respects OpenCode's permission rules and prompts.
 3. Run `opencode reload` and `opencode plugin list`. Check for a single active copy.
    Reopen the client and run **`/pre-tool-review`** in a session to verify the settings.
 
-**More requests now go to the reviewer.** Strict reviews all `read`, `glob` and `grep` permission
-requests by default. Balanced still skips ordinary reads but reviews searches. This can increase
-latency, costs and the number of file paths sent to your provider. Explicit whitelist settings
-carry over. Check [configuration diagnostics](#configuration-diagnostics) after upgrading.
+Check [configuration diagnostics](#configuration-diagnostics) after upgrading. The
+[changes since 0.3.0](#changes-since-030) also apply when upgrading directly from 0.2.0.
 
 To pause review while keeping the plugin installed, choose **OpenCode only** for the current
 session. Set `"profile": "native"` in the plugin options to make this the default.
@@ -37,8 +47,8 @@ defaults. All three review profiles start with `onBlock: "deny"` and retain the 
 | Profile | Uncertain or incomplete | Review failure | One-time release | Read shortcuts |
 | --- | --- | --- | --- | --- |
 | [strict](examples/opencode.strict.json) | Deny | Deny | Off | None |
-| [balanced](examples/opencode.balanced.json) | Ask | Deny | Off | Ordinary reads |
-| [compat](examples/opencode.compat.json) | Ask | Ask | On | Ordinary reads and eligible searches |
+| [balanced](examples/opencode.balanced.json) | Ask | Deny | Off | None |
+| [compat](examples/opencode.compat.json) | Ask | Ask | On | None |
 | [native](examples/opencode.native.json) | OpenCode handles permissions | No reviewer | Off | No plugin shortcuts |
 
 **OpenCode only** (`native`) leaves the permission event untouched. It preserves existing
@@ -79,6 +89,37 @@ the server hook active.
   include time, action name, verdict, effect, model ID and optional confidence/probability.
   They omit resources, prompts, arguments, diffs and response text. Switching to native keeps
   previous entries available but records no new reviews.
+
+### RPC access
+
+OpenCode's [plugin RPC](https://opencode.ai/docs/build/plugins/rpc/) is callable by other plugins
+and clients with server access. In the 2.6.7 SDK, handlers receive a cancellation signal and an
+error factory. The host supplies no authenticated caller session ID. The plugin looks up the
+target session and checks its ID, project and directory against the current instance before
+returning session data or allowing changes. An unavailable or mismatched target returns no
+reviewer IDs, overrides or history. The home screen can still request the configured defaults.
+
+**Treat access to the same server and plugin instance as trusted.** A client with RPC access
+and another in-scope session's ID can read its settings and up to 20 summaries. Session IDs
+also appear in update events. Use separate OpenCode instances and access controls for users
+who must not share this information. Settings changes always require fresh confirmation.
+
+## Language
+
+Set `options.language` on the existing plugin entry and reload OpenCode. The same catalogs
+cover plugin controls, diagnostics, confirmations, review messages and Decisions explanations.
+
+| Setting | Desktop | Terminal and server |
+| --- | --- | --- |
+| `"auto"` (default) | Follows OpenCode's interface tag, including settings RPCs | English when the host provides no interface tag |
+| `"zh-Hans"` | Simplified Chinese | Simplified Chinese |
+| `"en"` or any other explicit tag | English | English |
+
+Only the full `zh-Hans` tag selects Simplified Chinese (case-insensitive). `zh`, `zh-CN`,
+`zh-Hant` and `zh-TW` fall back to English. The plugin no longer guesses the language
+from characters in the transcript. Chat reviewers are asked to write descriptions and reasons
+in the server's resolved language. A model may still answer in another language. Protocol keys,
+model IDs, the slash command and OpenCode's own interface strings stay unchanged.
 
 ## Model type detection
 
@@ -165,7 +206,7 @@ Check **Recent reviews** on representative requests before choosing a threshold.
 
 ## First-time setup
 
-Use OpenCode V2. Version 0.3.0 targets the 2.6.7 SDK. The host provides the runtime modules.
+Use OpenCode V2. Version 0.3.1 targets the 2.6.7 SDK. The host provides the runtime modules.
 Only `native` can run without a primary reviewer. Check both the plugin's load status and its
 [configuration diagnostics](#configuration-diagnostics). An active plugin can still be blocking
 requests because of a configuration error.
@@ -193,7 +234,7 @@ Edit your existing `opencode.json` or `opencode.jsonc`. If you need a new file, 
 - Project: `opencode.jsonc` in the project where you want review enabled.
 
 For a local install, copy `package.json` and the `src/` and `gui/` directories into
-`local-plugins/opencode-pre-tool-review/0.3.0` beside the configuration file, or point `package` at
+`local-plugins/opencode-pre-tool-review/0.3.1` beside the configuration file, or point `package` at
 the checkout directory. Use a single entry for this plugin. Merge it into your existing `plugins`
 array, keeping other settings and plugins. The examples use the same local directory layout.
 
@@ -206,7 +247,7 @@ array, keeping other settings and plugins. The examples use the same local direc
   ],
   "plugins": [
     {
-      "package": "./local-plugins/opencode-pre-tool-review/0.3.0",
+      "package": "./local-plugins/opencode-pre-tool-review/0.3.1",
       "options": {
         "profile": "strict",
         "minAllowConfidence": 0,
@@ -332,7 +373,7 @@ The table gives the strict defaults. A primary reviewer is required unless the p
 | `models.primary` | `"provider/model"` or `{ providerID, id, type? }` | Required for review | Type is discovered by default. Specify `"decision"` or `"chat"` to force the transport. |
 | `minAllowConfidence` | number in [0, 1] | `0` | Treat lower-confidence Decisions allows as uncertain. |
 | `models.fallback` | Same as primary | None | Backup for request or response failures. |
-| `language` | string | `"auto"` | Chat reviewers follow the user language or an explicit language. Decisions results use local English or Chinese labels. |
+| `language` | string | `"auto"` | [Plugin language](#language) for the interface and review explanations. Use `"zh-Hans"` or `"en"` to pin it. |
 | `onBlock` | `"deny"` or `"ask"` | `"deny"` | Effect when the reviewer blocks. |
 | `onUncertain` | `"deny"` or `"ask"` | `"deny"` | Effect when the reviewer is unsure. |
 | `onReviewError` | `"deny"` or `"ask"` | `"deny"` | Effect when review fails. |
@@ -342,7 +383,7 @@ The table gives the strict defaults. A primary reviewer is required unless the p
 | `maxInputChars` | positive integer | `12000` | Per-field character limit for resources, metadata and tool input. Truncation is marked. |
 | `maxSourceChars` | positive integer | `4000` | User message budget, newest first. A clipped latest request limits approval as described in [How review works](#how-review-works). |
 | `recentUserMessages` | positive integer | `3` | Number of recent user messages included. |
-| `whitelist.readOnlyActions` | string[] | `[]` | Eligible read-only actions. Balanced uses `["read"]`, compat uses `["read", "glob", "grep"]`. |
+| `whitelist.readOnlyActions` | string[] | `[]` | Optional read and search shortcuts. Empty in all review profiles. |
 | `whitelist.interactiveActions` | string[] | `["question"]` | Interactive permission actions that skip review. |
 | `whitelist.shellActions` | string[] | `["shell", "bash"]` | Actions eligible for shell whitelisting; requires a recovered full `command` matching a single permission resource. |
 | `whitelist.shellVerbs` | string[] | See `DEFAULT_SHELL_VERBS` in [source](src/options.ts) | Permitted shell verbs, subject to syntax/argument checks. |
@@ -367,21 +408,24 @@ Place this object inside the plugin's `options`.
 ## Whitelist behavior
 
 Whitelisted operations skip model calls but still honor the existing OpenCode permission effect.
-Read and search shortcuts follow the selected profile and any explicit whitelist overrides.
+All three review profiles start with an empty `readOnlyActions` list. The following path and
+pattern checks apply only when you explicitly opt in to a read or search shortcut.
 
 - A read shortcut requires ordinary resource names. Names with wildcards, `~` (including Windows
   short names), parent path segments or credential markers go to review. Available path fields
   in metadata and tool input are checked too.
 - Search shortcuts check the permission pattern, root, path, include filter and available input.
-  Simple searches such as `glob **/*.ts` and `grep hello` can skip review in compat. Hidden-file
+  Simple searches such as `glob **/*.ts` and `grep hello` can then skip review. Hidden-file
   searches, broad patterns such as `**/*`, regex operators and terms such as `PRIVATE KEY`
   go to review. Search results can still contain sensitive content.
 - Paths are names. A symlink or hard link can give sensitive data an ordinary name. A reviewer
   sees the request before the tool runs and may have no evidence of the target's contents.
   Use native rules for known paths and OS isolation for files the agent must never access.
 
-Shell actions have their own shortcuts. Even in strict, a simple `cat README.md` shell command
-can skip review. Disable the shell shortcuts as shown above to review those commands too.
+Shell actions have their own shortcuts. By default, `cat`, `gc`, `Get-Content` and `type` are
+reviewed. Explicitly adding them to `shellVerbs` trusts ordinary-looking filenames, including
+possible aliases. An explicit `workdir` other than `.` always goes to review. Directory listings
+are limited to the current directory with simple display flags.
 
 - The full `command` must be recovered from the tool input before a shell call can skip review,
   and it must match one permission resource (ignoring surrounding whitespace). Older V2 hosts can split
@@ -395,22 +439,25 @@ can skip review. Disable the shell shortcuts as shown above to review those comm
 - A command must be plain printable ASCII. Any other character goes to review: PowerShell treats
   curly quotes such as `“ ”` and `‘ ’` as quotes, so `gc .e“nv”` reads `.env`. Commands that name
   files with non-ASCII names are therefore reviewed too.
-- Known Git subcommands accept only recognized read-only flags. Unknown flags go to review.
-  `git branch` allows listing forms; a positional pattern requires `--list` or `-l`.
-  `git remote` allows only listing, optionally with `-v` or `--verbose`.
+- The only eligible `git diff` forms specify `--stat`, `--numstat` or `--shortstat`, optionally
+  with `--cached` or `--staged`. Paths, revisions, `--check` and patch modifiers require review.
+  `git log`, `show`, `shortlog` and `blame` require review by default, including `show --stat`.
+  Adding those commands to `gitReadSubcommands` opts into shortcuts that may print content.
+- Known Git subcommands accept only recognized listing or metadata flags. Branch patterns
+  require `--list` or `-l`. Verbose branch and remote listings always go to review.
 - `date` and `hostname` skip review only without arguments. Custom shell verbs and custom Git
   subcommands skip review only without arguments.
 - Credential-like resource names such as `.env`, `.ssh`, `id_rsa`, `id_ecdsa`, `.pem`, `.p12`,
   `.npmrc`, `.pypirc`, `kubeconfig`, `.tfstate`, `auth.json` and `token` prevent read/shell
   whitelisting. See `SENSITIVE` in the [source](src/index.ts) for the full heuristic.
-  An explicitly supplied shell `workdir` with a sensitive name also prevents shell whitelisting.
 
 Examples with the default lists, when the full tool input is recoverable:
 
 | Command | Reviewed? |
 | --- | --- |
-| `ls -la`, `cat README.md`, `git status --short` | No |
-| `git log --oneline -5`, `git diff --stat`, `git remote -v` | No |
+| `ls -la`, `git status --short`, `git diff --stat`, `git diff --cached --shortstat` | No |
+| `cat README.md`, `Get-Content notes.txt`, `git diff`, `git diff --staged` | Yes |
+| `git log --oneline -5`, `git show HEAD --stat`, `git blame notes.txt`, `git remote -v` | Yes |
 | `git branch --list feature*` | No |
 | `git branch feature`, `git branch -D main`, `git remote remove origin` | Yes |
 | `git diff --output=artifact`, `git diff --ext-diff`, `git show --textconv` | Yes |
@@ -450,6 +497,9 @@ For session changes and native releases, the plugin requires a successful assert
 matching `permission.asked` and `permission.replied` events with a one-time reply. A silent
 allow, a saved approval or a missing reply cannot confirm a change. After the assertion returns,
 the plugin waits up to 1.5 seconds for late events. This does not limit your time to answer.
+If the client cancels a settings RPC, the plugin stops waiting and drops its pending confirmation.
+OpenCode 2.6.7 can still display the old prompt because its permission assertion has no cancellation
+parameter. A later approval of that prompt has no effect on settings or the next request.
 Hosts without a live permission event stream cannot confirm session changes or native releases.
 Use a trusted client. A program that submits a one-time reply can act on the user's behalf.
 
@@ -497,7 +547,7 @@ npm run typecheck
 npm pack --dry-run
 ```
 
-For Bun, run `bun test/plugin.test.ts` and `bun test test/review.test.ts test/gui.test.mjs`.
+For Bun, run `bun test/plugin.test.ts` and `bun test test/review.test.ts test/controls.test.ts test/gui.test.mjs`.
 The suites cover the profiles, model type detection, confidence boundaries, fallback behavior,
 desktop controls with a mock host, search selectors, incomplete inputs, verdict parsing,
 user-message origins, redirects, MCP, Code Mode and both release flows.
@@ -507,9 +557,18 @@ With OpenCode 2.6 installed, run `npm run test:opencode` for additional integrat
 `OPENCODE_BIN` to the executable path if necessary. `TEST_PLUGIN_DIR` selects an unpacked build.
 The test starts a private CLI in temporary directories and a loopback-only model stub. It
 exercises the four modes, invalid configurations, a hard-linked sample, broad searches,
-RPC controls, approval and rejection events, session deletion, a local Decisions provider,
+RPC cancellation, late approvals, rejection events, session deletion, a local Decisions provider,
 confidence handling, hard denies, mandatory prompts, HTTP redirects and full Code Mode. It stops each private process
 after the final step. It does not send requests to a live reviewer or exercise the interactive UI.
+
+### Maintaining translations
+
+All three runtimes import [the same catalog registry](gui/i18n/index.ts) from inside the desktop
+plugin directory. [English](gui/i18n/en.ts) defines the keys and formatting signatures.
+[Simplified Chinese](gui/i18n/zh-Hans.ts) implements the same type. To add a locale, implement
+`Messages`, register its full OpenCode tag and test the fallback and live switch. No build step
+or runtime package is required. Keep model instructions, protocol values and approval tokens
+stable across translations.
 
 ### Manual validation
 

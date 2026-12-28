@@ -41,13 +41,13 @@ async function run(scenario, options = {}) {
   await once(mock, "listening")
 
   let server, endpoint, logs = ""
-  async function api(path, input, method = input === undefined ? "GET" : "POST") {
+  async function api(path, input, method = input === undefined ? "GET" : "POST", signal = AbortSignal.timeout(12000)) {
     const u = new URL("/api/" + path, endpoint.url)
     if (!path.startsWith("session")) u.searchParams.set("location[directory]", temp)
     const res = await fetch(u, {
       headers: { ...Service.headers(endpoint), "content-type": "application/json" },
       method, body: JSON.stringify(input),
-      signal: AbortSignal.timeout(12000),
+      signal,
     })
     const data = await res.text()
     assert.ok(res.ok, path + " " + res.status + " " + data.slice(-450))
@@ -60,16 +60,20 @@ async function run(scenario, options = {}) {
     const result = await answer(sessionID, "pre_tool_review_configure", rpc("change", { sessionID, key, value }), decision)
     assert.equal(result.ok, decision === "once", result.message)
   }
-  async function answer(sessionID, action, pending, decision) {
+  async function prompt(sessionID, action, pending, except) {
     let request
     for (let i = 0; i < 80 && !request; i++) {
       const res = await Promise.race([pending.then(result => ({ result })), wait(50).then(() => ({}))])
       if ("result" in res) assert.fail("Missing confirmation for " + action + " " + JSON.stringify(res.result))
       const list = await api("session/" + sessionID + "/permission")
-      request = list.data.find(item => item.action === action)
+      request = list.data.find(item => item.action === action && item.id !== except)
     }
     assert.ok(request, "Missing native settings confirmation")
     assert.equal(request.metadata.required, true)
+    return request
+  }
+  async function answer(sessionID, action, pending, decision) {
+    const request = await prompt(sessionID, action, pending)
     await api("session/" + sessionID + "/permission/" + request.id + "/reply", { decision })
     return pending
   }
@@ -128,6 +132,9 @@ async function run(scenario, options = {}) {
     assert.equal(requests.length, 0)
     if (scenario === "error") {
       assert.ok(initial.error.includes("configuration"))
+      const localized = await rpc("status", { sessionID: a, locale: "zh-Hans" })
+      assert.match(localized.error, /配置错误/)
+      assert.equal(localized.locale, "zh-Hans")
       assert.equal(initial.editable, false)
       assert.equal(await permission("read", "sample.txt"), "deny")
       assert.equal(await permission("demo", "sample.txt"), "deny")
@@ -144,8 +151,16 @@ async function run(scenario, options = {}) {
       return
     }
     assert.equal(initial.profile, "strict")
+    assert.equal(initial.locale, "en")
+    assert.equal((await rpc("status", { sessionID: a, locale: "zh-Hans" })).locale, "zh-Hans")
+    assert.equal((await status(a)).locale, "en")
     assert.deepEqual(initial.warnings, [])
     assert.equal(initial.editable, true)
+    // Two clients can use the same instance. Only a live target in scope may return its data.
+    const missing = await status("missing-session")
+    assert.equal(missing.editable, false)
+    assert.deepEqual(missing.recent, [])
+    assert.equal(missing.primary, "")
     const models = await rpc("models", {})
     assert.ok(models.some(m => m.id === "demo/guard" && m.type === "decision"))
     assert.ok(models.some(m => m.id === "demo/agent" && m.type === "chat"))
@@ -174,6 +189,27 @@ async function run(scenario, options = {}) {
     await change(a, "reset", "")
     assert.equal((await status(a)).primary, "demo/guard")
     assert.equal((await status(a)).custom, false)
+    // Abort the RPC while its host prompt is still outstanding. Ignore even a late "once".
+    const controller = new AbortController()
+    const changeAction = "pre_tool_review_configure"
+    const old = api("rpc/pre-tool-review/change",
+      { input: { sessionID: b, key: "profile", value: "native", locale: "zh-Hans" } }, "POST", controller.signal)
+    const cancelled = await prompt(b, changeAction, old)
+    assert.match(JSON.stringify(cancelled), /仅 OpenCode/)
+    controller.abort()
+    await assert.rejects(old, { name: "AbortError" })
+    // Give the HTTP service time to deliver the disconnect to the RPC handler.
+    await wait(200)
+    const next = rpc("change", { sessionID: b, key: "profile", value: "balanced" })
+    const fresh = await prompt(b, changeAction, next, cancelled.id)
+    const reply = id => api("session/" + b + "/permission/" + id + "/reply", { decision: "once" })
+    const outstanding = (await api("session/" + b + "/permission")).data
+    if (outstanding.some(item => item.id === cancelled.id)) await reply(cancelled.id)
+    assert.equal((await status(b)).profile, "strict")
+    await reply(fresh.id)
+    assert.equal((await next).ok, true)
+    assert.equal((await status(b)).profile, "balanced")
+    console.log("PASS cancelled RPC, fresh confirmation, late approval ignored")
     await change(a, "profile", "compat")
     verdict = "block"
     assert.equal(await answer(a, "pre_tool_review_release", check(), "once"), "allow")

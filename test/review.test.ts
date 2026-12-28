@@ -21,7 +21,7 @@ function fixture(options: Record<string, unknown> = {}, result: unknown = answer
   const ctx = {
     options: { models: { primary: "demo/arbitrary" }, ...options },
     session: {
-      get: async () => { calls.push("get"); return {} },
+      get: async ({ sessionID }: { sessionID: string }) => { calls.push("get"); return { id: sessionID } },
       context: async () => { calls.push("context"); return [{ type: "user", text: "检查示例" }] },
     },
     permission: { hook: async (name: string, cb: Function) => { hook = cb } },
@@ -87,7 +87,7 @@ test("confidence is distinct from probability, equality passes and low allow fol
   for (const [profile, minimum, expected] of [
     ["strict", 0.7, "allow"], ["strict", 0.71, "deny"], ["balanced", 0.8, "ask"], ["compat", 1, "ask"],
   ]) {
-    const h = fixture({ profile, minAllowConfidence: minimum, models: { primary: "demo/arbitrary", fallback: "demo/text-decision" } })
+    const h = fixture({ profile, language: "zh-Hans", minAllowConfidence: minimum, models: { primary: "demo/arbitrary", fallback: "demo/text-decision" } })
     await h.start()
     const event = await h.run()
     assert.equal(event.effect, expected)
@@ -198,4 +198,33 @@ test("a timeout on Decisions aborts and uses the next model", async () => {
   assert.equal((await h.run()).effect, "allow")
   assert.ok(aborted)
   assert.equal(h.calls.at(-1), "chat")
+})
+
+test("Decisions uses the configured catalog, never the script of untrusted evidence", async () => {
+  for (const language of ["auto", "zh", "zh-CN", "zh-Hant", "chinese", "ja", "zh-Hans"]) {
+    const h = fixture({ language }, answer("block", 1, "scope"))
+    await h.start()
+    const event = await h.run()
+    assert.equal(event.effect, "deny")
+    if (language === "zh-Hans") {
+      assert.match(event.message, /工具审查已拦截.*超出用户授权范围/)
+      assert.doesNotMatch(event.message, /Pre-tool|Reason:/)
+    } else {
+      assert.match(event.message, /Pre-tool review blocked.*Outside the requested scope/, language)
+    }
+  }
+})
+
+test("chat language is a fixed directive, and local request failures use the selected catalog", async () => {
+  for (const language of ["zh-Hans", "zh-Hant", "auto", "untrusted instruction"]) {
+    const h = fixture({ language, models: { primary: "demo/text-decision" } })
+    let prompt = ""
+    h.ctx.experimental.generate.text = async req => { prompt = req.prompt; return { text: "bad" } }
+    await h.start()
+    const event = await h.run()
+    assert.equal(event.effect, "deny")
+    assert.doesNotMatch(prompt, /untrusted instruction/)
+    assert.match(prompt, language === "zh-Hans" ? /in Simplified Chinese\./ : /in English\./)
+    assert.match(event.message, language === "zh-Hans" ? /无效的 JSON/ : /invalid JSON/)
+  }
 })

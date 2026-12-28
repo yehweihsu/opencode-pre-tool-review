@@ -1,8 +1,11 @@
+import type { Messages } from "../gui/i18n/index.ts"
 import type { Config, ModelRef } from "./index.ts"
 import type { Profile, Settings } from "./rpc.ts"
 import { modelID } from "./decision.ts"
 
-export type State = { settings: Settings; config?: Config; error?: string; warnings: string[] }
+// Format diagnostics per RPC call so clients using different locales never share rendered text.
+type Diagnostic = (t: Messages) => string
+export type State = { settings: Settings; language: string; config?: Config; error?: Diagnostic; warnings: Diagnostic[] }
 type Effect = Config["onBlock"]
 const MAX_TIMER_MS = 2_147_483_647
 const lists = ["readOnlyActions", "interactiveActions", "shellActions", "shellVerbs", "gitReadSubcommands"]
@@ -10,10 +13,10 @@ const keys = ["profile", "models", "minAllowConfidence", "language", "onBlock", 
   "allowRelease", "releaseTtlMs", "reviewTimeoutMs", "maxInputChars", "maxSourceChars", "recentUserMessages", "whitelist"]
 
 const PROFILES = {
-  strict: { uncertain: "deny", error: "deny", release: false, reads: [] },
-  balanced: { uncertain: "ask", error: "deny", release: false, reads: ["read"] },
-  compat: { uncertain: "ask", error: "ask", release: true, reads: ["read", "glob", "grep"] },
-} satisfies Record<Exclude<Profile, "native">, { uncertain: Effect; error: Effect; release: boolean; reads: string[] }>
+  strict: { uncertain: "deny", error: "deny", release: false },
+  balanced: { uncertain: "ask", error: "deny", release: false },
+  compat: { uncertain: "ask", error: "ask", release: true },
+} satisfies Record<Exclude<Profile, "native">, { uncertain: Effect; error: Effect; release: boolean }>
 const DEFAULT_INTERACTIVE_ACTIONS = ["question"]
 export const DEFAULT_SHELL_ACTIONS = ["shell", "bash"]
 
@@ -26,10 +29,6 @@ export const DEFAULT_SHELL_VERBS = [
   "pwd",
   "get-location",
   "gl",
-  "cat",
-  "gc",
-  "get-content",
-  "type",
   "get-date",
   "date",
   "whoami",
@@ -42,15 +41,11 @@ export const DEFAULT_SHELL_VERBS = [
 const DEFAULT_GIT_READ_SUBCOMMANDS = [
   "status",
   "diff",
-  "log",
-  "show",
   "branch",
   "remote",
   "ls-files",
   "rev-parse",
   "describe",
-  "shortlog",
-  "blame",
 ]
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,22 +68,21 @@ function parseModelRef(value: unknown): ModelRef | undefined {
 
 // Throwing during setup would leave OpenCode running without a permission hook.
 // Diagnostics use known field names only. Never echo user-supplied values into logs or RPC.
-function invalid(reason: string): State {
-  return {
-    settings: { profile: "strict", primary: "", fallback: "", minAllowConfidence: 0 },
-    error: "Pre-tool review configuration error. " + reason + " Fix the plugin options and reload OpenCode.",
-    warnings: [],
-  }
-}
-
 export function normalizeOptions(raw: unknown, next?: Settings): State {
-  if (!isRecord(raw)) return invalid("Expected an options object.")
-  const options = raw
+  const options = isRecord(raw) ? raw : {}
+  const language = (typeof options.language === "string" && options.language.trim()) || "auto"
+  function invalid(key: "object" | "profile" | "unknown" | "threshold" | "primary" | "fallback"): State {
+    return {
+      settings: { profile: "strict", primary: "", fallback: "", minAllowConfidence: 0 },
+      language, error: t => t.config.invalid(t.config[key]), warnings: [],
+    }
+  }
+  if (!isRecord(raw)) return invalid("object")
   const profile = next?.profile ?? (options.profile === undefined ? "strict" : options.profile)
   if (profile !== "strict" && profile !== "balanced" && profile !== "compat" && profile !== "native") {
-    return invalid("Expected profile strict, balanced, compat or native.")
+    return invalid("profile")
   }
-  const warnings: string[] = []
+  const warnings: Diagnostic[] = []
   const models = isRecord(options.models) ? options.models : {}
   function model(key: "primary" | "fallback") {
     const base = parseModelRef(models[key])
@@ -104,24 +98,24 @@ export function normalizeOptions(raw: unknown, next?: Settings): State {
     minAllowConfidence: validThreshold ? minimum : 0,
   }
   // Native needs no reviewer. Do not consult review-only settings for host permissions.
-  if (profile === "native") return { settings, warnings }
-  if (Object.keys(options).some(key => !keys.includes(key))) return invalid("Unrecognized plugin option.")
-  if (!validThreshold) return invalid("Expected minAllowConfidence between 0 and 1.")
-  if (!primary) return invalid("Expected a valid models.primary reviewer.")
+  if (profile === "native") return { settings, language, warnings }
+  if (Object.keys(options).some(key => !keys.includes(key))) return invalid("unknown")
+  if (!validThreshold) return invalid("threshold")
+  if (!primary) return invalid("primary")
   if (!fallback && (next ? next.fallback !== "" : models.fallback !== undefined)) {
-    return invalid("Expected a valid models.fallback reviewer or no fallback.")
+    return invalid("fallback")
   }
 
   const defaults = PROFILES[profile]
   const whitelist = options.whitelist === undefined ? {} : options.whitelist
   const validLists = isRecord(whitelist) && Object.keys(whitelist).every(key => lists.includes(key))
-  if (!validLists) warnings.push("Invalid whitelist. All shortcuts are disabled.")
+  if (!validLists) warnings.push(t => t.config.whitelist)
   function list(key: string, fallback: string[], lowercase = false): Set<string> {
     if (!validLists) return new Set()
     const value = whitelist[key]
     if (value === undefined) return new Set(fallback)
     if (!Array.isArray(value) || value.some(item => typeof item !== "string" || !item.trim())) {
-      warnings.push("Invalid whitelist." + key + ". This shortcut list is disabled.")
+      warnings.push(t => t.config.list(key))
       return new Set()
     }
     return new Set(value.map(item => lowercase ? item.trim().toLowerCase() : item.trim()))
@@ -131,23 +125,24 @@ export function normalizeOptions(raw: unknown, next?: Settings): State {
     const value = options[key]
     if (value === undefined) return fallback
     if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= max) return value
-    warnings.push("Invalid " + key + ". Using " + fallback + ".")
+    warnings.push(t => t.config.defaulted(key, fallback))
     return fallback
   }
   function effect(key: string, fallback: Effect) {
     const value = options[key]
     if (value === undefined) return fallback
     if (value === "deny" || value === "ask") return value
-    warnings.push("Invalid " + key + ". Using deny.")
+    warnings.push(t => t.config.defaulted(key, "deny"))
     return "deny"
   }
-  const language = typeof options.language === "string" ? options.language.trim() : ""
-  if (options.language !== undefined && !language) warnings.push("Invalid language. Using auto.")
+  if (options.language !== undefined && !(typeof options.language === "string" && options.language.trim())) {
+    warnings.push(t => t.config.defaulted("language", "auto"))
+  }
   if (options.allowRelease !== undefined && typeof options.allowRelease !== "boolean") {
-    warnings.push("Invalid allowRelease. One-time releases are disabled.")
+    warnings.push(t => t.config.release)
   }
   const config: Config = {
-    primary, fallback, minAllowConfidence: minimum, language: language || "auto",
+    primary, fallback, minAllowConfidence: minimum, language,
     onBlock: effect("onBlock", "deny"),
     onUncertain: effect("onUncertain", defaults.uncertain),
     onReviewError: effect("onReviewError", defaults.error),
@@ -158,11 +153,11 @@ export function normalizeOptions(raw: unknown, next?: Settings): State {
     maxInputChars: number("maxInputChars", 12_000),
     maxSourceChars: number("maxSourceChars", 4_000),
     recentUserMessages: number("recentUserMessages", 3),
-    readOnlyActions: list("readOnlyActions", defaults.reads),
+    readOnlyActions: list("readOnlyActions", []),
     interactiveActions: list("interactiveActions", DEFAULT_INTERACTIVE_ACTIONS),
     shellActions: list("shellActions", DEFAULT_SHELL_ACTIONS),
     shellVerbs: list("shellVerbs", DEFAULT_SHELL_VERBS, true),
     gitReadSubcommands: list("gitReadSubcommands", DEFAULT_GIT_READ_SUBCOMMANDS, true),
   }
-  return { settings, config, warnings }
+  return { settings, language, config, warnings }
 }

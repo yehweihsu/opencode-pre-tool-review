@@ -1,0 +1,76 @@
+import type { Messages } from "./en.ts"
+
+export const zhHans = {
+  reviewerLanguage: "Simplified Chinese",
+  profile: { strict: "严格", balanced: "均衡", compat: "兼容", native: "仅 OpenCode" },
+  hint: {
+    strict: "默认审查读取和搜索。审查不确定或失败时拒绝。",
+    balanced: "默认审查读取和搜索。不确定时询问，失败时拒绝。",
+    compat: "审查不确定或失败时询问。开启自动批准后，询问可能被自动接受。",
+    native: "不执行插件审查，保留 OpenCode 和你的全部权限策略。",
+  },
+  verdict: { allow: "通过", block: "拦截", uncertain: "不确定", error: "审查失败" },
+  effect: { allow: "允许", ask: "询问", deny: "拒绝" },
+  ui: {
+    review: "审查", settings: "设置", history: "审查记录", command: "设置与记录",
+    session: "当前会话", configure: "配置当前会话的审查方式。", reviewSettings: "审查设置",
+    mode: "审查模式", primary: "主审查模型", fallback: "备用审查模型",
+    none: "无", noReviewer: "未设置审查模型", noFallback: "不使用备用模型", search: "搜索审查模型",
+    decision: "决策模型", chat: "对话模型", threshold: "决策模型 · 允许操作的最低置信度",
+    thresholdHint: "决策模型 · 低于阈值时按不确定处理", off: "关闭", confidence: "置信度",
+    reset: "恢复配置文件中的设置", empty: "本会话暂无审查记录。",
+    newer: "较新", older: "较早", loading: "读取中…", pending: "等待确认",
+    unavailable: "不可用", offline: "审查服务不可用。", retry: "审查服务不可用 · 重试",
+    configError: "配置错误", blocked: "配置错误，工具请求已拦截。", warnings: "配置警告", warning: "警告",
+    temporary: "每次修改需确认，仅对本会话生效，插件重载后恢复配置。",
+    missingEvents: "无法接收权限确认事件。", openSession: "进入会话后可修改设置。",
+    loadFailed: "无法读取审查模型列表。", updated: "已更新当前会话的审查设置。", changeFailed: "无法修改当前会话的审查设置。",
+  },
+  change: {
+    unavailable: "请打开支持实时权限确认的会话。", busy: "另一项修改正在等待确认。",
+    invalidSession: "此插件实例无法访问该会话。",
+    capacity: "已达到会话数量上限，请先恢复某个会话的默认设置。", mode: "未知审查模式。",
+    confidence: "置信度必须在 0 到 1 之间。", model: "请选择可用的审查模型。",
+    invalid: "设置无效。", missing: "请先选择主审查模型。", cancelled: "已取消修改。", rejected: "修改未获批准。",
+    confirm: "仅修改当前会话的工具审查设置？", native: "仅 OpenCode，关闭插件审查。",
+    fallback: "备用模型", threshold: "最低置信度",
+  },
+  config: {
+    invalid: (reason: string) => "工具审查配置错误。" + reason + "请修正插件配置并重新加载 OpenCode。",
+    object: "options 必须为对象。", profile: "profile 必须是 strict、balanced、compat 或 native。",
+    unknown: "存在无法识别的插件选项。", threshold: "minAllowConfidence 必须在 0 到 1 之间。",
+    primary: "请为 models.primary 设置有效的审查模型。", fallback: "请修正或移除 models.fallback。",
+    whitelist: "whitelist 无效，已关闭全部免审项。",
+    list: (key: string) => "whitelist." + key + " 无效，已禁用该免审列表。",
+    defaulted: (key: string, value: string | number) => key + " 无效，已使用 " + value + "。",
+    release: "allowRelease 无效，已关闭单次放行。", unavailable: "工具审查配置不可用。",
+    legacy: "旧版单次放行不可用，已拦截的操作无法放行。",
+    events: "无法接收确认事件，已禁用会话设置修改和单次放行。",
+    controls: "会话设置不可用，权限审查仍在运行。",
+  },
+  basis: {
+    ordinary: "符合用户请求", destructive: "大范围或不可逆修改", exposure: "可能泄露凭据或向外部传送数据",
+    security: "降低安全防护或权限限制", scope: "超出用户授权范围", missing: "意图或工具参数不完整", other: "没有更具体的原因",
+  },
+  review: {
+    low: "置信度低于阈值", conflict: "审查结论与原因不一致", description: "决策模型已审查此工具调用",
+    verdict: (blocked: boolean, action: string, fallback: boolean, description: string, reason: string) =>
+      (blocked ? "工具审查已拦截" : "工具审查无法确定是否允许") + "「" + action + "」" +
+      (fallback ? "（备用审查模型）" : "") + "。操作说明：" + description + "。原因：" + reason,
+    truncated: "最近一条用户消息已被截断", incomplete: "输入不完整或已被截断",
+    insufficient: (action: string, reason: string) => "无法确认工具调用「" + action + "」，" + reason + "。",
+    failed: (action: string) => "无法审查工具调用「" + action + "」。",
+    approval: "需要确认。", redirect: "无法确认可能的重定向，已拒绝请求。",
+    unavailable: "没有可用的审查模型", timeout: (ms: number) => "等待 " + ms + " 毫秒后超时",
+  },
+  failure: {
+    request: "模型请求失败", catalog: "当前模型列表中没有该审查模型", decisions: "Decisions 接口不可用",
+    text: "文本生成接口不可用", response: "决策模型响应无效或不完整", json: "审查模型返回了无效的 JSON",
+    object: "审查模型必须返回一个 JSON 对象", fields: "审查模型返回了重复或多余的字段",
+    decision: "审查模型返回了无效的结论", explanation: "审查模型未允许操作，且缺少描述或原因",
+  },
+  legacy: {
+    header: "单次放行", question: "是否单次放行？", once: "仅本次允许", cancel: "取消",
+    instruction: "如需申请单次放行，请严格按以下输入调用 question。仅在获得批准后重试完全相同的操作。",
+  },
+} satisfies Messages

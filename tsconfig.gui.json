@@ -3,6 +3,7 @@
   "include": ["gui/**/*.ts"],
   "compilerOptions": {
     "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
     "noUncheckedIndexedAccess": true
   }
 }

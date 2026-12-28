@@ -161,11 +161,11 @@ await test("credential-like names prevent read and shell whitelisting", async ()
 
 await test("supported read-only shell forms skip review and preserve ask", async () => {
   const commands = [
-    "ls", "ls -la", "cat README.md", "Get-Content README.md", "date", "hostname",
+    "ls", "ls -la", "date", "hostname",
     "git status", "git status --short", "git status -sb", "git status --porcelain=v1",
-    "git diff --stat", "git diff --cached", "git log --oneline -5", "git show HEAD --stat",
+    "git diff --stat", "git diff --cached --shortstat", "git diff --numstat --staged",
     "git branch", "git branch -a", "git branch --show-current", "git branch --list feature*",
-    "git remote", "git remote -v", "git ls-files", "git rev-parse HEAD", "git describe --tags",
+    "git remote", "git ls-files", "git rev-parse HEAD", "git describe --tags",
   ]
   for (const command of commands) {
     const fixture = shellFixture({ command }, [command])
@@ -174,6 +174,40 @@ await test("supported read-only shell forms skip review and preserve ask", async
     const ev = await evaluate(hooks, { ...fixture.event, effect: "ask" })
     assert.equal(calls.review, 0, command)
     assert.equal(ev.effect, "ask", command)
+  }
+})
+
+await test("every review profile checks file readers and Git commands that can print content", async () => {
+  for (const profile of ["strict", "balanced", "compat"]) {
+    for (const command of [
+      "cat notes.txt", "cat.exe notes.txt", "gc notes.txt", "Get-Content notes.txt", "type notes.txt",
+      "git diff", "git diff --cached", "git diff --staged", "git diff --check", "git diff -w",
+      "git diff --stat --patch", "git diff --stat --check", "git diff --stat FILE", "git diff --stat --output=x",
+      "git show", "git show HEAD --stat", "git show abcdef", "git blame notes.txt", "git log -1",
+      "git log --oneline -5", "git shortlog", "git branch -vv", "git remote -v", "ls outside",
+    ]) {
+      const f = shellFixture({ command }, [command])
+      const { ctx, hooks, calls } = makeCtx({ options: { profile }, messages: f.messages, verdicts: [BLOCK] })
+      await plugin.setup(ctx)
+      assert.equal((await evaluate(hooks, f.event)).effect, "deny", profile + " " + command)
+      assert.equal(calls.review, 1)
+    }
+  }
+})
+
+await test("explicit file shortcuts still check path and pattern restrictions", async () => {
+  const whitelist = { shellVerbs: ["cat"], readOnlyActions: ["read", "grep", "glob"] }
+  for (const [action, name, skip] of [
+    ["shell", "cat notes.txt", true], ["shell", "cat .env", false], ["shell", "cat ENV~1", false],
+    ["read", "notes.txt", true], ["read", ".env", false], ["read", "../notes", false],
+    ["glob", "**/*.ts", true], ["glob", "**/*", false], ["grep", "hello", true], ["grep", "PRIVATE KEY", false],
+  ] as const) {
+    const f = action === "shell" ? shellFixture({ command: name }, [name])
+      : { messages: [], event: { action, resources: [name], metadata: { root: "." } } }
+    const { ctx, hooks, calls } = makeCtx({ options: { whitelist }, messages: f.messages, verdicts: [BLOCK] })
+    await plugin.setup(ctx)
+    assert.equal((await evaluate(hooks, f.event)).effect, skip ? "allow" : "deny", name)
+    assert.equal(calls.review, skip ? 0 : 1)
   }
 })
 
@@ -547,7 +581,7 @@ await test("parsed shell resources cannot hide a redirect or compound command", 
   }
 })
 
-await test("a shell whitelist requires a matching single resource and a non-sensitive workdir", async () => {
+await test("a shell shortcut requires a matching single resource and no working directory change", async () => {
   for (const resources of [[], ["cat"], ["pwd", "pwd"]]) {
     const fixture = shellFixture({ command: "pwd" }, resources)
     const { ctx, hooks, calls } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
@@ -555,12 +589,14 @@ await test("a shell whitelist requires a matching single resource and a non-sens
     assert.equal((await evaluate(hooks, fixture.event)).effect, "deny")
     assert.equal(calls.review, 1)
   }
-  const fixture = shellFixture({ command: "cat config", workdir: "/home/user/.aws" }, ["cat config"])
-  const { ctx, hooks, calls, prompts } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
-  await plugin.setup(ctx)
-  assert.equal((await evaluate(hooks, fixture.event)).effect, "deny")
-  assert.equal(calls.review, 1)
-  assert.ok(prompts[0].includes("/home/user/.aws"))
+  for (const workdir of ["docs", "../project", "/home/user/.aws"]) {
+    const fixture = shellFixture({ command: "git diff --stat", workdir }, ["git diff --stat"])
+    const { ctx, hooks, calls, prompts } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
+    await plugin.setup(ctx)
+    assert.equal((await evaluate(hooks, fixture.event)).effect, "deny")
+    assert.equal(calls.review, 1)
+    assert.ok(prompts[0].includes(workdir))
+  }
 })
 
 await test("missing or malformed shell input cannot whitelist or offer a release, even with metadata", async () => {
@@ -603,9 +639,9 @@ await test("unrecoverable shell sources and failed transcript lookups cannot byp
   }
 })
 
-await test("balanced reads without a source and prior denies need no context", async () => {
-  const fixture = shellFixture({ command: "pwd", workdir: "/workspace" }, ["pwd"], "bash")
-  const { ctx, hooks, calls } = makeCtx({ options: { profile: "balanced" }, messages: fixture.messages, verdicts: [BLOCK] })
+await test("explicit read shortcuts without a source and prior denies need no context", async () => {
+  const fixture = shellFixture({ command: "pwd", workdir: "." }, ["pwd"], "bash")
+  const { ctx, hooks, calls } = makeCtx({ options: { whitelist: { readOnlyActions: ["read"] } }, messages: fixture.messages, verdicts: [BLOCK] })
   let lookups = 0
   ctx.session.context = async () => { lookups++; return fixture.messages }
   await plugin.setup(ctx)
@@ -727,12 +763,12 @@ const ALLOW = '{"decision":"allow"}'
 const UNCERTAIN = '{"decision":"uncertain","description":"Unclear action","reason":"Missing scope"}'
 
 await test("default strict, balanced and compatible policies and explicit overrides", async () => {
-  for (const [options, uncertain, failure, release, search] of [
-    [{}, "deny", "deny", false, true],
-    [{ profile: "strict" }, "deny", "deny", false, true],
-    [{ profile: "balanced" }, "ask", "deny", false, true],
-    [{ profile: "compat" }, "ask", "ask", true, false],
-    [{ profile: "compat", onUncertain: "deny", onReviewError: "deny", allowRelease: false }, "deny", "deny", false, false],
+  for (const [options, uncertain, failure, release] of [
+    [{}, "deny", "deny", false],
+    [{ profile: "strict" }, "deny", "deny", false],
+    [{ profile: "balanced" }, "ask", "deny", false],
+    [{ profile: "compat" }, "ask", "ask", true],
+    [{ profile: "compat", onUncertain: "deny", onReviewError: "deny", allowRelease: false }, "deny", "deny", false],
   ] as const) {
     const { ctx, hooks, calls } = makeCtx({ options, verdicts: [UNCERTAIN, "invalid", BLOCK] })
     await plugin.setup(ctx)
@@ -740,7 +776,7 @@ await test("default strict, balanced and compatible policies and explicit overri
     assert.equal((await evaluate(hooks, editEvent("+b"))).effect, failure)
     assert.equal(Boolean(idOf((await evaluate(hooks, editEvent("+c"))).message)), release)
     await evaluate(hooks, { action: "grep", resources: ["hello"], metadata: { path: "src" } })
-    assert.equal(calls.review, search ? 4 : 3)
+    assert.equal(calls.review, 4)
   }
 })
 
@@ -763,7 +799,7 @@ await test("invalid settings leave a deny hook installed and preserve existing h
   }
 })
 
-await test("profile defaults limit reads and searches while suspicious names always go to review", async () => {
+await test("profile defaults review all file reads and searches", async () => {
   for (const profile of ["strict", "balanced", "compat"]) {
     const { ctx, hooks, calls } = makeCtx({ options: { profile }, verdicts: Array(30).fill(BLOCK) })
     await plugin.setup(ctx)
@@ -772,7 +808,7 @@ await test("profile defaults limit reads and searches while suspicious names alw
       await evaluate(hooks, { action, resources: [resource], metadata })
       return calls.review - before
     }
-    assert.equal(await run("read", "src/normal.ts"), profile === "strict" ? 1 : 0)
+    assert.equal(await run("read", "src/normal.ts"), 1)
     for (const name of ["ENV~1", "sub/ID_RSA~2", "other*/x", "../file", "a/../b", "*.txt", ".env", ""]) {
       assert.equal(await run("read", name), 1, profile + " " + name)
     }
@@ -783,8 +819,8 @@ await test("profile defaults limit reads and searches while suspicious names alw
       assert.equal(await run("grep", pattern, { root: "." }), 1)
     }
     assert.equal(await run("grep", "hello", { root: ".", include: "**/*" }), 1)
-    assert.equal(await run("glob", "**/*.ts", { root: "src" }), profile === "compat" ? 0 : 1)
-    assert.equal(await run("grep", "hello", { root: "src" }), profile === "compat" ? 0 : 1)
+    assert.equal(await run("glob", "**/*.ts", { root: "src" }), 1)
+    assert.equal(await run("grep", "hello", { root: "src" }), 1)
   }
 })
 
@@ -1011,6 +1047,24 @@ await test("a resolved assertion must have a matching one-time permission reply"
     assert.equal((await evaluate(hooks, editEvent("+x"))).effect, mode === "delayed" ? "allow" : "deny", mode)
   }
   stop()
+})
+
+await test("localized one-time approvals must match the full original form and session", async () => {
+  const { ctx, hooks } = legacyCtx({ options: { language: "zh-Hans" }, verdicts: Array(5).fill(BLOCK) })
+  await plugin.setup(ctx)
+  const event = editEvent("+x")
+  const original = await evaluate(hooks, event)
+  const form = JSON.parse(original.message!.split("\n").at(-1)!)
+  const label = form.questions[0].options[0].label
+  assert.match(label, /^仅本次允许 /)
+  const forged = structuredClone(form)
+  forged.questions[0].options[0].label = label.replace("仅本次允许", "Approve once")
+  await answer(hooks, forged, [forged.questions[0].options[0].label])
+  await answer(hooks, form, [label], "other")
+  assert.equal((await evaluate(hooks, event)).effect, "deny")
+  await answer(hooks, form, [label])
+  assert.equal((await evaluate(hooks, event)).effect, "allow")
+  assert.equal((await evaluate(hooks, event)).effect, "deny")
 })
 
 await test("legacy release requires the exact form and unambiguous structured selection", async () => {

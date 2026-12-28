@@ -1,3 +1,5 @@
+import { catalogs, type Locale } from "../gui/i18n/index.ts"
+
 // Portable JSON schemas are consumed directly by the server and the TUI.
 export const profiles = ["strict", "balanced", "compat", "native"] as const
 export type Profile = typeof profiles[number]
@@ -14,22 +16,25 @@ export type Entry = {
 }
 export type Status = Settings & {
   sessionID: string
+  locale: Locale
+  unavailable?: boolean
   error?: string
   warnings: string[]
   custom: boolean
   editable: boolean
   recent: Entry[]
 }
-export type Change = { sessionID: string; key: keyof Settings | "reset"; value: string }
+export type Change = { sessionID: string; locale?: Locale; key: keyof Settings | "reset"; value: string }
 export type ChangeResult = { ok: boolean; message: string }
+const locale = { enum: Object.keys(catalogs) }
 const sessionID = { type: "string", maxLength: 256 }
 const status = {
   type: "object",
-  required: ["sessionID", "profile", "primary", "fallback", "minAllowConfidence", "custom", "editable", "recent", "warnings"],
+  required: ["sessionID", "locale", "profile", "primary", "fallback", "minAllowConfidence", "custom", "editable", "recent", "warnings"],
   properties: {
-    sessionID, profile: { enum: profiles }, primary: { type: "string" }, fallback: { type: "string" },
+    sessionID, locale, profile: { enum: profiles }, primary: { type: "string" }, fallback: { type: "string" },
     minAllowConfidence: { type: "number", minimum: 0, maximum: 1 },
-    error: { type: "string" }, warnings: { type: "array", items: { type: "string" } },
+    unavailable: { type: "boolean" }, error: { type: "string" }, warnings: { type: "array", items: { type: "string" } },
     custom: { type: "boolean" }, editable: { type: "boolean" },
     recent: { type: "array", items: { type: "object" } },
   },
@@ -39,7 +44,7 @@ export const ReviewRpc = {
   id: "pre-tool-review",
   methods: {
     status: {
-      input: { type: "object", properties: { sessionID }, required: ["sessionID"], additionalProperties: false },
+      input: { type: "object", properties: { sessionID, locale }, required: ["sessionID"], additionalProperties: false },
       output: status,
     },
     models: {
@@ -53,7 +58,7 @@ export const ReviewRpc = {
       input: {
         type: "object", additionalProperties: false, required: ["sessionID", "key", "value"],
         properties: {
-          sessionID: { ...sessionID, minLength: 1 }, key: { enum: ["profile", "primary", "fallback", "minAllowConfidence", "reset"] },
+          locale, sessionID: { ...sessionID, minLength: 1 }, key: { enum: ["profile", "primary", "fallback", "minAllowConfidence", "reset"] },
           value: { type: "string", maxLength: 512 },
         },
       },

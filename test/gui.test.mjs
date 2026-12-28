@@ -4,8 +4,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
+import * as i18n from "../gui/i18n/index.ts"
 
-function desktop(lang, wrapped, status = {}) {
+function desktop(lang, wrapped, status = {}, options = {}) {
   const source = readFileSync(new URL("../gui/init.ts", import.meta.url), "utf8")
   const { outputText } = ts.transpileModule(source, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true,
@@ -15,7 +16,7 @@ function desktop(lang, wrapped, status = {}) {
     if (kind === "__esModule") return false
     return (props, children) => ({ kind, props, children })
   } })
-  const bindings = { "@opencode/plugin": { defineWindow: setup => setup }, "@opencode/ui": ui }
+  const bindings = { "./i18n/index.ts": i18n, "@opencode/plugin": { defineWindow: setup => setup }, "@opencode/ui": ui }
   const jobs = []
   const exports = {}
   runInNewContext(outputText, { exports, require: id => bindings[id], task: { spawn: fn => jobs.push(fn()) } })
@@ -46,8 +47,10 @@ function desktop(lang, wrapped, status = {}) {
     },
   }
   exports.default({
+    options,
     GetService: key => services[key], CreateSignal: () => ({ Fire() {} }),
-    AddCommand: x => { handlers.command = x }, AddSetting: x => { handlers.setting = x },
+    AddCommand: x => { handlers.command = x; return { Withdraw() { delete handlers.command } } },
+    AddSetting: x => { handlers.setting = x; return { Withdraw() { delete handlers.setting } } },
     AddComposerPill: x => { handlers.pill = x }, AddDialog: x => { handlers.dialog = x },
   })
   function controls() {
@@ -62,12 +65,13 @@ function desktop(lang, wrapped, status = {}) {
     return found
   }
   return { handlers, calls, events, controls, visible: () => visible,
+    language(next) { lang = next; events.locale() },
     async drain() { while (jobs.length) await Promise.all(jobs.splice(0)) } }
 }
 
 test("Desktop surfaces invalid settings and distinguishes them from recoverable warnings", async () => {
   for (const status of [{ error: "Invalid profile", editable: false }, { warnings: ["Invalid reviewTimeoutMs"] }]) {
-    const app = desktop("zh-CN", true, status)
+    const app = desktop("zh-Hans", true, status)
     await app.drain()
     const { command, pill, dialog } = app.handlers
     const button = pill.show({ sessionId: "s1" })
@@ -80,13 +84,13 @@ test("Desktop surfaces invalid settings and distinguishes them from recoverable 
   }
 })
 
-for (const lang of ["zh-CN", "en-US"]) test("Desktop settings, reviewer list and history · " + lang, async () => {
-  const app = desktop(lang, lang === "zh-CN")
+for (const lang of ["zh-Hans", "en-US"]) test("Desktop settings, reviewer list and history · " + lang, async () => {
+  const app = desktop(lang, lang === "zh-Hans")
   await app.drain()
   const { command, pill, dialog, setting } = app.handlers
   assert.equal(command.slash.name, "pre-tool-review")
   const button = pill.show({ sessionId: "s1" })
-  assert.ok(button.label.includes(lang === "zh-CN" ? "严格" : "Strict"))
+  assert.ok(button.label.includes(lang === "zh-Hans" ? "严格" : "Strict"))
   button.rows[0].run()
   await app.drain()
   assert.equal(app.visible(), true)
@@ -97,13 +101,14 @@ for (const lang of ["zh-CN", "en-US"]) test("Desktop settings, reviewer list and
   assert.equal(settings.minAllowConfidence.value, "0.65")
   settings.tabs.onChange({ value: "history" })
   assert.match(JSON.stringify(dialog.render()), /91%/)
+  assert.match(JSON.stringify(dialog.render()), lang === "zh-Hans" ? /通过 → 询问/ : /allow → ask/)
   command.run()
   await app.drain()
   app.controls().profile.onChange({ value: "native" })
   assert.equal(app.visible(), false)
   await app.drain()
   assert.deepEqual(app.calls.find(x => x.method === "change"),
-    { method: "change", sessionID: "s1", key: "profile", value: "native" })
+    { method: "change", sessionID: "s1", key: "profile", value: "native", locale: i18n.localeFor(lang) })
   setting.render().props.onPress()
   await app.drain()
   app.controls().minAllowConfidence.onChange({ value: "0.8" })
@@ -112,4 +117,71 @@ for (const lang of ["zh-CN", "en-US"]) test("Desktop settings, reviewer list and
   app.events.route()
   await app.drain()
   assert.equal(app.visible(), false)
+})
+
+test("only zh-Hans selects Simplified Chinese, and changing the locale refreshes registered labels", async () => {
+  const app = desktop("zh-Hans", false)
+  await app.drain()
+  assert.match(app.handlers.command.title, /设置与记录/)
+  for (const other of ["zh", "zh-CN", "zh-Hant", "zh-TW", "zh-Hans-CN", "ja-JP", "en", "unknown"]) {
+    app.language(other)
+    await app.drain()
+    assert.match(app.handlers.command.title, /Settings and history/, other)
+    assert.match(app.handlers.pill.show({ sessionId: "s1" }).label, /Strict/, other)
+    assert.equal(app.calls.at(-1).locale, "en")
+  }
+  app.language("zh-Hans")
+  await app.drain()
+  assert.match(app.handlers.setting.description, /配置当前会话/)
+  assert.match(app.handlers.pill.show({ sessionId: "s1" }).label, /严格/)
+  assert.equal(app.calls.at(-1).locale, "zh-Hans")
+})
+
+test("explicit options and server locale work even when the desktop language differs", async () => {
+  const fixed = desktop("zh-Hans", false, {}, { language: "en" })
+  await fixed.drain()
+  assert.match(fixed.handlers.command.title, /Settings and history/)
+  const remote = desktop("en-US", false, { locale: "zh-Hans" })
+  await remote.drain()
+  assert.match(remote.handlers.command.title, /设置与记录/)
+  assert.match(remote.handlers.pill.show({ sessionId: "s1" }).label, /严格/)
+})
+
+test("TUI uses the server language for commands, modes and history even without local options", async () => {
+  const source = readFileSync(new URL("../src/tui.tsx", import.meta.url), "utf8")
+  const { outputText } = ts.transpileModule(source, { fileName: "tui.tsx", compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
+  } })
+  const exports = {}
+  const bindings = {
+    "../gui/i18n/index.ts": i18n, "./rpc.ts": await import("../src/rpc.ts"),
+    "solid-js": { createSignal(value) { return [() => value, next => { value = next }] }, createEffect: fn => fn() },
+  }
+  runInNewContext(outputText, { exports, require: id => bindings[id] })
+  let commands, dialog
+  const state = {
+    sessionID: "s", locale: "zh-Hans", profile: "balanced", editable: true, minAllowConfidence: 0,
+    recent: [{ at: 0, result: "block", effect: "deny", action: "read", model: "demo/a" }],
+  }
+  const dispose = exports.default.setup({
+    options: {}, client: { rpc: () => ({ status: async () => state }) }, data: { on: () => () => {} },
+    keymap: { layer: fn => { commands = fn } },
+    ui: { router: { current: () => ({ type: "session", sessionID: "s" }) }, slot: () => () => {},
+      dialog: {
+        select(s) {
+          assert.match(s.title, /当前会话/)
+          assert.equal(s.options[0].footer, "均衡")
+          return "history"
+        },
+        alert(s) { dialog = s },
+      },
+    },
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const command = commands().commands[0]
+  assert.match(command.title, /设置与记录/)
+  await command.run()
+  assert.match(dialog.title, /审查记录/)
+  assert.match(dialog.message, /拦截 → 拒绝/)
+  dispose()
 })

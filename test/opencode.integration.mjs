@@ -105,7 +105,9 @@ async function run(profile, full = false) {
     write("allowed.txt", allow),
     write("required.txt", allow),
     ["write", { path: "hard-deny.txt", content: "demo" }, []],
-    ...(profile === "strict" ? [["read", { path: "fixtures/notes.txt" }, [block]]] : []),
+    ["read", { path: "fixtures/notes.txt" }, [block]],
+    ["glob", { path: "fixtures", pattern: "**/*.txt" }, [block]],
+    ["grep", { path: "fixtures", pattern: "hello" }, [block]],
     ["glob", { path: "fixtures", pattern: "**/*" }, [block]],
     ["grep", { path: "fixtures", pattern: "PRIVATE KEY" }, [block]],
   ]
@@ -194,9 +196,7 @@ async function run(profile, full = false) {
       assert.equal(existsSync(join(cwd, "required.txt")), false)
       assert.equal(existsSync(join(cwd, "hard-deny.txt")), false)
       assert.ok(reviews.some(prompt => prompt.includes("required.txt")))
-      if (profile === "strict") assert.match(results.at(-3), /Pre-tool review blocked/)
-      assert.match(results.at(-2), /Pre-tool review blocked/)
-      assert.match(results.at(-1), /Pre-tool review blocked/)
+      for (let i = 1; i <= 5; i++) assert.match(results.at(-i), /Pre-tool review blocked/)
       assert.ok(!reviews.some((prompt) => prompt.includes("hard-deny.txt")))
       if (profile === "compat") assert.match(stderr, /pre_tool_review_release/)
       if (profile !== "compat") assert.match(results[3], /Pre-tool review could not run/)
