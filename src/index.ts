@@ -223,13 +223,13 @@ function isSimpleReadOnlyShell(config: Config, command: string): boolean {
     if (token.includes(":")) return false
   }
 
+  // Shell expansion can turn attacker-controlled filenames into options after this check.
+  if (tokens.some((token) => GLOB.test(token))) return false
   const head = (tokens[0] ?? "").toLowerCase().replace(/\.exe$/, "")
   if (head === "git") {
     const subcommand = tokens[1] ?? ""
     return config.gitReadSubcommands.has(subcommand) && isReadOnlyGit(subcommand, tokens.slice(2))
   }
-  // Wildcards and Windows 8.3 short names (`type ENV~1`) can name a credential file indirectly.
-  if (tokens.some((token) => GLOB.test(token))) return false
   // Limit directory listings to the current directory and a small set of display flags.
   if (["ls", "dir", "gci", "get-childitem"].includes(head)) {
     return config.shellVerbs.has(head) && tokens.slice(1).every(arg => /^-[laAh]+$/.test(arg))

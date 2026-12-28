@@ -219,16 +219,15 @@ refer to a sensitive target through a link. Search results can contain sensitive
 Shell shortcuts require a recovered command that matches a single permission resource.
 The command must be printable ASCII with no quotes, chaining, redirects, substitutions
 or other recognized shell syntax. Explicit working directories other than `.`, path
-separators, `..`, `~` and credential-like names go to review. Wildcards are limited to
-Git branch listing patterns. Shell functions, executable replacements and Git configuration
-can change a command's behavior.
+separators, `..`, `~`, credential-like names and wildcards go to review. Shell functions,
+executable replacements and Git configuration can change a command's behavior.
 
 | Default behavior | Examples |
 | --- | --- |
-| Skip model review | `ls -la`, `git status --short`, `git branch --list feature*` |
+| Skip model review | `ls -la`, `git status --short`, `git branch --list feature` |
 | Skip model review for Git diff statistics | `git diff --stat`, `git diff --cached --shortstat`, `git diff --staged --numstat` |
 | Review file contents or history | `cat README.md`, `Get-Content notes.txt`, `git diff`, `git log --oneline`, `git show HEAD --stat` |
-| Review other effects or ambiguous input | `git branch feature`, `git remote -v`, `git diff --output=artifact`, `pwd && ls` |
+| Review other effects or ambiguous input | `git branch feature`, `git branch --list feature*`, `git remote -v`, `git diff --output=artifact`, `pwd && ls` |
 
 Only the three statistics flags above, optionally with `--cached` or `--staged`, qualify
 for a `git diff` shortcut. Enabling file readers or content-producing Git commands
