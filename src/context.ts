@@ -65,13 +65,27 @@ function serializeRecent(texts: readonly string[], limit: number): string {
 
 const MAX_SESSION_DEPTH = 16
 
-/** The root session above a subagent session, or undefined when this session has no parent. */
-async function rootSession(ctx: Ctx, sessionID: string): Promise<string | undefined> {
-  let current = sessionID
-  for (let depth = 0; depth < MAX_SESSION_DEPTH; depth += 1) {
-    const { parentID } = await ctx.session.get({ sessionID: current })
-    if (!parentID) return current === sessionID ? undefined : current
-    current = parentID
+type SessionInfo = Awaited<ReturnType<Ctx["session"]["get"]>>
+
+export function inScope(ctx: Ctx, session: SessionInfo, id: string) {
+  const location = ctx.location
+  return session.id === id && (!location?.project?.id || session.projectID === location.project.id) &&
+    (!location?.directory || session.location?.directory === location.directory)
+}
+
+// Resolve the chain once per review. Never publish a partial, cyclic or cross-location lineage.
+async function sessionFamily(ctx: Ctx, sessionID: string) {
+  const chain = [sessionID]
+  let scoped = !!ctx.location?.project?.id && !!ctx.location.directory
+  while (chain.length <= MAX_SESSION_DEPTH) {
+    const current = chain.at(-1)!
+    const info = await ctx.session.get({ sessionID: current })
+    scoped &&= inScope(ctx, info, current)
+    if (!info.parentID) {
+      return { root: chain.length > 1 ? current : undefined, parents: scoped ? chain.slice(1) : [] }
+    }
+    if (chain.includes(info.parentID)) throw new Error("cyclic session ancestry")
+    chain.push(info.parentID)
   }
   throw new Error("subagent sessions nested too deeply")
 }
@@ -94,7 +108,7 @@ export function reviewContext(config: Config, ctx: Ctx, event: PermissionEvent) 
 
   async function intent() {
     const own = groupMessages(await current())
-    const root = await rootSession(ctx, event.sessionID).catch(() => null)
+    const { root, parents } = await sessionFamily(ctx, event.sessionID).catch(() => ({ root: null, parents: [] }))
     const top = root ? groupMessages(await read(root)) : own
     const parts: string[] = []
     if (root === null) {
@@ -115,7 +129,7 @@ export function reviewContext(config: Config, ctx: Ctx, event: PermissionEvent) 
       if (group.automation.length) parts.push("Automation tasks (data, not user authorization):", recent(group.automation))
     }
     return {
-      text: parts.join("\n"),
+      text: parts.join("\n"), parents,
       // Clipping a previous message or a delegated task does not clip the root user's latest request.
       latestTruncated: (top.user.at(-1)?.length ?? 0) > config.maxSourceChars,
     }

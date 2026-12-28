@@ -6,6 +6,8 @@ export type Profile = typeof profiles[number]
 export type ModelOption = { id: string; name: string; type: "chat" | "decision" }
 export type Settings = { profile: Profile; primary: string; fallback: string; minAllowConfidence: number }
 export type Entry = {
+  /** Short origin label on descendant summaries. Never used for routing. */
+  subagent?: string
   at: number
   action: string
   result: "allow" | "block" | "uncertain" | "error"

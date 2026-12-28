@@ -16,7 +16,7 @@ type Status = {
   editable: boolean
   error?: string
   warnings?: string[]
-  recent: { action: string; result: keyof Messages["verdict"]; effect: keyof Messages["effect"]; model: string; confidence?: number; at: number }[]
+  recent: { subagent?: string; action: string; result: keyof Messages["verdict"]; effect: keyof Messages["effect"]; model: string; confidence?: number; at: number }[]
 }
 const title = "Pre-Tool Review"
 const percent = (n: number) => Number((n * 100).toFixed(2)) + "%"
@@ -31,11 +31,12 @@ export default plugin.defineWindow(ctx => {
   let activeLocale = tag()
   let t = messages(activeLocale)
   const changed = ctx.CreateSignal()
-  let state: Status | undefined
+  type Snapshot = { revision: number; state?: Status; failed?: boolean }
+  const active: Snapshot = { revision: 0 }
+  // A header can belong to an embedded child while the routed session is still its parent.
+  let child: (Snapshot & { session: Session }) | undefined
   let models: Model[] = []
   let pending = false
-  let failed = false
-  let revision = 0
   let tab = "settings"
   let page = 0
 
@@ -46,27 +47,31 @@ export default plugin.defineWindow(ctx => {
     if (!res.ok || res.json == null) throw new Error("Review service unavailable")
     return (res.json.output ?? res.json) as T
   }
-  function refresh() {
-    const session = sessions.Routed()
+  function load(view: Snapshot, session: Session | null) {
     const sessionID = session?.id ?? ""
-    const request = ++revision
+    const request = ++view.revision
     task.spawn(async () => {
       try {
         const result = await call<Status>(session, "status", { sessionID, locale: tag() })
-        if (request !== revision) return
+        if (request !== view.revision || (view !== active && view !== child)) return
         if (result.unavailable || result.sessionID !== sessionID) throw new Error("Wrong review session")
-        useLocale(result.locale ?? tag())
-        state = result
-        failed = false
+        if (view === active) useLocale(result.locale ?? tag())
+        view.state = result
+        view.failed = false
       } catch {
-        if (request !== revision) return
-        state = undefined
-        failed = true
+        if (request !== view.revision || (view !== active && view !== child)) return
+        view.state = undefined
+        view.failed = true
       }
       changed.Fire()
     })
   }
+  function refresh() {
+    load(active, sessions.Routed())
+    if (child && dialog.IsOpen("review")) load(child, child.session)
+  }
   function open(view = "settings") {
+    child = undefined
     const session = sessions.Routed()
     tab = view
     page = 0
@@ -86,7 +91,8 @@ export default plugin.defineWindow(ctx => {
   }
   function apply(key: string, value: string) {
     const session = sessions.Routed()
-    if (!session || session.id !== state?.sessionID || pending || !state.editable) return
+    const state = active.state
+    if (child || !session || session.id !== state?.sessionID || pending || !state.editable) return
     if (key !== "reset" && String(state[key as keyof Status]) === value) return
     // Close our overlay so the live session's required permission prompt remains reachable.
     dialog.Close()
@@ -147,11 +153,12 @@ export default plugin.defineWindow(ctx => {
 
   function history(s: Status) {
     if (!s.recent.length) return ui.text(t.ui.empty, { color: "text-weak" })
+    page = Math.min(page, Math.floor((s.recent.length - 1) / 5))
     const rows = s.recent.slice(page * 5, page * 5 + 5)
     return ui.col({ gap: 10 }, [
       ...rows.map(row => ui.col({ gap: 4 }, [
         ui.row({ gap: 8 }, [
-          ui.text(row.action, { weight: "semibold", grow: 1, truncate: true }),
+          ui.text((row.subagent ? t.ui.subagent + " " + row.subagent + " · " : "") + row.action, { weight: "semibold", grow: 1, truncate: true }),
           ui.text(t.verdict[row.result] + " → " + t.effect[row.effect], { color: "text-strong" }),
         ]),
         ui.text(new Date(row.at).toTimeString().slice(0, 8) +
@@ -166,22 +173,44 @@ export default plugin.defineWindow(ctx => {
     ])
   }
 
+  function showChild(session: Session) {
+    page = 0
+    child = { session, revision: 0 }
+    load(child, session)
+    dialog.Open("review")
+  }
+  ctx.AddSlot({
+    id: "subagent-history", at: "session.header",
+    render: (_, props) => {
+      const session = props.sessionId ? sessions.Get(props.sessionId, props.server) : null
+      if (!session?.parentId) return null
+      return ui.button({ text: t.ui.history, size: "small", variant: "outline", onPress: () => showChild(session) })
+    },
+  })
   ctx.AddDialog({
     id: "review", title, size: "normal",
-    render: () => ui.col({ gap: 8 }, [
-      ui.dialogHeader({ title, badge: t.ui.session }),
-      ui.col({ px: 16, pb: 16, gap: 14 }, [
-        ui.tabs({ variant: "underline", value: tab,
-          items: [{ id: "settings", label: t.ui.settings }, { id: "history", label: t.ui.history }],
-          onChange: ev => { tab = ev.value ?? "settings"; changed.Fire() } }),
-        failed ? ui.button({ text: t.ui.retry, onPress: () => open(tab) })
-          : !state ? ui.text(t.ui.loading) : tab === "history" ? history(state) : settings(state),
-      ]),
-    ]),
+    onDismiss: () => { child = undefined },
+    render: () => {
+      const { state, failed } = child ?? active
+      const target = child?.session
+      const badge = target ? t.ui.subagent + " " + target.id.slice(-6) : t.ui.session
+      return ui.col({ gap: 8 }, [
+        ui.dialogHeader({ title, badge }),
+        ui.col({ px: 16, pb: 16, gap: 14 }, [
+          target ? ui.text(t.ui.history, { weight: "semibold" }) :
+            ui.tabs({ variant: "underline", value: tab,
+              items: [{ id: "settings", label: t.ui.settings }, { id: "history", label: t.ui.history }],
+              onChange: ev => { tab = ev.value ?? "settings"; changed.Fire() } }),
+          failed ? ui.button({ text: t.ui.retry, onPress: () => target ? showChild(target) : open(tab) })
+            : !state ? ui.text(t.ui.loading) : target || tab === "history" ? history(state) : settings(state),
+        ]),
+      ])
+    },
   })
   ctx.AddComposerPill({
     id: "mode",
     show: props => {
+      const { state, failed } = active
       const s = state?.sessionID === props.sessionId ? state : undefined
       const label = pending ? t.ui.pending : failed ? t.ui.unavailable
         : s?.error ? t.ui.configError
@@ -215,14 +244,16 @@ export default plugin.defineWindow(ctx => {
     withdraw = registerLabels()
   }
   sessions.RoutedChanged.Connect(() => {
-    state = undefined
+    active.state = undefined
+    child = undefined
     models = []
     if (dialog.IsOpen("review")) dialog.Close()
     refresh()
   })
   server.Connected.Connect(refresh)
   server.OnEvent("rpc.pre-tool-review.updated").Connect(event => {
-    if (event.data?.sessionID === sessions.Routed()?.id) refresh()
+    if (event.data?.sessionID === sessions.Routed()?.id) load(active, sessions.Routed())
+    if (child && dialog.IsOpen("review") && event.data?.sessionID === child.session.id) load(child, child.session)
   })
   locale.Changed.Connect(() => {
     useLocale(tag())

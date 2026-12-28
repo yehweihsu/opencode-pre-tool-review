@@ -495,17 +495,18 @@ export default {
         userContext: intent.text,
       }
 
+      const append = ui.beginReview(event.sessionID, intent.parents)
       let verdict: Verdict
       try {
         verdict = await review(config, ctx, catalog, evidence)
       } catch (error) {
         setEffect(event, config.onReviewError,
           t.review.failed(event.action) + " " + (error instanceof Error ? error.message : t.failure.request), noPrompt, t)
-        ui.record(event.sessionID, { at: Date.now(), action: event.action, result: "error", effect: event.effect, model: "" })
+        append({ at: Date.now(), action: event.action, result: "error", effect: event.effect, model: "" })
         return
       }
 
-      const record = (result: Decision) => ui.record(event.sessionID, {
+      const record = (result: Decision) => append({
         at: Date.now(), action: event.action, result, effect: event.effect, model: verdict.model,
         ...(verdict.confidence !== undefined ? { confidence: verdict.confidence, probability: verdict.probability } : {}),
       })
@@ -534,6 +535,6 @@ export default {
     } catch {
       console.warn("[pre-tool-review]", t.config.controls)
     }
-    return approvals.start(ui.deleted)
+    return approvals.start(ui.deleted, ui.moved)
   },
 } satisfies Plugin.Plugin

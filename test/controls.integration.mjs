@@ -215,6 +215,21 @@ async function run(scenario, options = {}) {
     assert.equal(await answer(a, "pre_tool_review_release", check(), "once"), "allow")
     assert.equal(await answer(a, "pre_tool_review_release", check(), "reject"), "deny")
     assert.equal(requests.length, 4)
+    const child = (await api("session", { parentID: b, location: { directory: temp }, title: "Child" })).data.id
+    verdict = "allow"
+    await api("session/" + child + "/permission", {
+      action: "demo", resources: ["child.txt"], metadata: { input: { path: "child.txt" } },
+    })
+    const own = await status(child)
+    assert.equal(own.profile, "strict")
+    assert.equal(own.recent.length, 1)
+    assert.equal(own.recent[0].subagent, undefined)
+    assert.deepEqual((await status(b)).recent, [{ ...own.recent[0], subagent: child.slice(-6) }])
+    assert.ok((await status(a)).recent.every(entry => !entry.subagent))
+    await api("session/" + child, undefined, "DELETE")
+    for (let i = 0; i < 40 && (await status(b)).recent.length; i++) await wait(50)
+    assert.deepEqual((await status(b)).recent, [])
+    console.log("PASS subagent history, parent view, independent settings and cleanup")
     await api("session/" + a, undefined, "DELETE")
     for (let i = 0; i < 40 && (await status(a)).custom; i++) await wait(50)
     assert.equal((await status(a)).custom, false)

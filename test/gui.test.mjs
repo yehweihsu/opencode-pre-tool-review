@@ -21,6 +21,7 @@ function desktop(lang, wrapped, status = {}, options = {}) {
   const exports = {}
   runInNewContext(outputText, { exports, require: id => bindings[id], task: { spawn: fn => jobs.push(fn()) } })
   const session = { id: "s1", directory: "project", serverId: "local" }
+  const child = { ...session, id: "child-970331", parentId: "s1" }
   const calls = []
   let visible = false
   const events = {}
@@ -29,7 +30,9 @@ function desktop(lang, wrapped, status = {}, options = {}) {
     I18n: { Locale: () => ({ tag: lang }), Changed: signal("locale") },
     Toast: { Info() {}, Success() {}, Error() { assert.fail("Unexpected desktop error") } },
     Dialog: { Open() { visible = true }, Close() { visible = false }, IsOpen() { return visible } },
-    Sessions: { Routed: () => session, RoutedChanged: signal("route") },
+    Sessions: { Routed: () => session,
+      Get: (id, server) => [session, child].find(s => s.id === id && s.serverId === server),
+      RoutedChanged: signal("route") },
     Server: {
       OnEvent: type => signal(type), Connected: signal("connected"),
       async RpcAsync(id, method, input, options) {
@@ -38,8 +41,9 @@ function desktop(lang, wrapped, status = {}, options = {}) {
         assert.equal(options.server, "local")
         calls.push({ method, ...input })
         const data = method === "status" ? {
-          profile: "strict", sessionID: session.id, editable: true, custom: false, minAllowConfidence: 0.65,
-          primary: "demo/guard", fallback: "", recent: [{ at: 100, action: "edit", result: "allow", effect: "ask",
+          profile: "strict", sessionID: input.sessionID, editable: true, custom: false, minAllowConfidence: 0.65,
+          primary: "demo/guard", fallback: "", recent: [{ at: 100,
+            ...(input.sessionID === session.id ? { subagent: "970331" } : {}), action: "edit", result: "allow", effect: "ask",
             model: "demo/guard", confidence: 0.91 }], ...status,
         } : method === "models" ? [{ id: "demo/guard", type: "decision" }, { id: "demo/chat", type: "chat" }] : { ok: true }
         return { ok: true, json: wrapped ? { output: data } : data }
@@ -51,6 +55,7 @@ function desktop(lang, wrapped, status = {}, options = {}) {
     GetService: key => services[key], CreateSignal: () => ({ Fire() {} }),
     AddCommand: x => { handlers.command = x; return { Withdraw() { delete handlers.command } } },
     AddSetting: x => { handlers.setting = x; return { Withdraw() { delete handlers.setting } } },
+    AddSlot: x => { handlers.slot = x },
     AddComposerPill: x => { handlers.pill = x }, AddDialog: x => { handlers.dialog = x },
   })
   function controls() {
@@ -101,6 +106,7 @@ for (const lang of ["zh-Hans", "en-US"]) test("Desktop settings, reviewer list a
   assert.equal(settings.minAllowConfidence.value, "0.65")
   settings.tabs.onChange({ value: "history" })
   assert.match(JSON.stringify(dialog.render()), /91%/)
+  assert.match(JSON.stringify(dialog.render()), lang === "zh-Hans" ? /子代理 970331/ : /Subagent 970331/)
   assert.match(JSON.stringify(dialog.render()), lang === "zh-Hans" ? /通过 → 询问/ : /allow → ask/)
   command.run()
   await app.drain()
@@ -117,6 +123,41 @@ for (const lang of ["zh-Hans", "en-US"]) test("Desktop settings, reviewer list a
   app.events.route()
   await app.drain()
   assert.equal(app.visible(), false)
+})
+
+test("a desktop child header opens read-only history for that child while the parent stays routed", async () => {
+  const app = desktop("zh-Hans", false)
+  await app.drain()
+  const { slot, dialog } = app.handlers
+  const header = (sessionId, server = "local") => slot.render({}, { sessionId, server })
+  assert.equal(slot.at, "session.header")
+  assert.equal(header("s1"), null)
+  assert.equal(header("child-970331", "other"), null)
+  const button = header("child-970331").props
+  assert.equal(button.text, "审查记录")
+  button.onPress()
+  await app.drain()
+  assert.equal(app.visible(), true)
+  assert.equal(app.controls().tabs, undefined)
+  assert.equal(app.controls().profile, undefined)
+  assert.deepEqual(app.calls.at(-1), { method: "status", sessionID: "child-970331", locale: "zh-Hans" })
+  assert.match(JSON.stringify(dialog.render()), /子代理 970331/)
+  assert.match(JSON.stringify(dialog.render()), /通过 → 询问/)
+  const notify = sessionID => app.events["rpc.pre-tool-review.updated"]({ data: { sessionID } })
+  notify("child-970331")
+  notify("s1")
+  await app.drain()
+  assert.deepEqual(app.calls.slice(-2).map(c => c.sessionID), ["child-970331", "s1"])
+  assert.equal(app.controls().tabs, undefined)
+  assert.ok(app.calls.every(x => x.method === "status"))
+  dialog.onDismiss()
+  app.handlers.command.run()
+  await app.drain()
+  assert.equal(app.controls().profile.value, "strict")
+  const count = app.calls.length
+  notify("child-970331")
+  await app.drain()
+  assert.equal(app.calls.length, count)
 })
 
 test("only zh-Hans selects Simplified Chinese, and changing the locale refreshes registered labels", async () => {
@@ -157,16 +198,20 @@ test("TUI uses the server language for commands, modes and history even without 
     "../gui/i18n/index.ts": i18n, "./rpc.ts": await import("../src/rpc.ts"),
     "solid-js": { createSignal(value) { return [() => value, next => { value = next }] }, createEffect: fn => fn() },
   }
-  runInNewContext(outputText, { exports, require: id => bindings[id] })
+  const React = { createElement: (_tag, props) => props }
+  runInNewContext(outputText, { exports, React, require: id => bindings[id] })
+  const slots = {}
   let commands, dialog
   const state = {
     sessionID: "s", locale: "zh-Hans", profile: "balanced", editable: true, minAllowConfidence: 0,
-    recent: [{ at: 0, result: "block", effect: "deny", action: "read", model: "demo/a" }],
+    recent: [{ at: 0, subagent: "123456", result: "block", effect: "deny", action: "read", model: "demo/a" }],
   }
   const dispose = exports.default.setup({
-    options: {}, client: { rpc: () => ({ status: async () => state }) }, data: { on: () => () => {} },
+    options: {}, client: { rpc: () => ({ status: async () => state }) }, data: {
+      on: () => () => {}, session: { get: id => id === "s" ? { parentID: "root" } : {} },
+    },
     keymap: { layer: fn => { commands = fn } },
-    ui: { router: { current: () => ({ type: "session", sessionID: "s" }) }, slot: () => () => {},
+    ui: { router: { current: () => ({ type: "session", sessionID: "s" }) }, slot: spec => { slots[spec.append] = spec.render; return () => {} },
       dialog: {
         select(s) {
           assert.match(s.title, /当前会话/)
@@ -183,5 +228,15 @@ test("TUI uses the server language for commands, modes and history even without 
   await command.run()
   assert.match(dialog.title, /审查记录/)
   assert.match(dialog.message, /拦截 → 拒绝/)
+  assert.match(dialog.message, /子代理 123456/)
+  assert.equal(slots["sidebar.footer"]({ sessionID: "root" }), null)
+  state.editable = false
+  dialog = undefined
+  slots["sidebar.footer"]({ sessionID: "s" }).onMouseDown()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.match(dialog.title, /审查记录/)
+  assert.match(dialog.message, /子代理 123456/)
+  await command.run()
+  assert.match(dialog.message, /子代理 123456/)
   dispose()
 })

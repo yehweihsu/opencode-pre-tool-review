@@ -1,4 +1,6 @@
 import { localeFor, messages, type Locale } from "../gui/i18n/index.ts"
+import { inScope } from "./context.ts"
+import { reviewHistory } from "./history.ts"
 import type { Catalog } from "./decision.ts"
 import type { Ctx } from "./index.ts"
 import type { State } from "./options.ts"
@@ -11,18 +13,16 @@ const MAX_OVERRIDES = 256
 // Session overrides are deliberately temporary. No edits to opencode.json or the main agent's model.
 export function controls(ctx: Ctx, base: State, resolve: (next: Settings) => State, catalog: Catalog, approvals: Confirmations) {
   const overrides = new Map<string, State>()
-  const history = new Map<string, Entry[]>()
   const changing = new Map<string, AbortController>()
   const current = (id: string) => overrides.get(id) ?? base
   let emit: ((sessionID: string) => Promise<void>) | undefined
 
+  const history = reviewHistory(sessionID => { void emit?.(sessionID).catch(() => {}) })
+
   // RPC has no authenticated caller session. Check the host's target and instance scope,
   // never infer caller identity or permission from the supplied session ID.
-  async function inScope(sessionID: string) {
-    const session = await ctx.session.get({ sessionID })
-    const project = ctx.location?.project?.id
-    return session.id === sessionID && (!project || session.projectID === project) &&
-      (!ctx.location?.directory || session.location?.directory === ctx.location.directory)
+  async function accessibleSession(sessionID: string) {
+    return inScope(ctx, await ctx.session.get({ sessionID }), sessionID)
   }
 
   async function status(input: { sessionID: string; locale?: Locale }, signal?: AbortSignal): Promise<Status> {
@@ -30,7 +30,7 @@ export function controls(ctx: Ctx, base: State, resolve: (next: Settings) => Sta
     const locale = localeFor(base.language, input.locale)
     const t = messages(locale)
     if (sessionID) {
-      const accessible = signal ? cancellable(signal, () => inScope(sessionID)) : inScope(sessionID)
+      const accessible = signal ? cancellable(signal, () => accessibleSession(sessionID)) : accessibleSession(sessionID)
       if (!await accessible.catch(() => false)) {
         return {
           sessionID, locale, unavailable: true, profile: "strict", primary: "", fallback: "", minAllowConfidence: 0,
@@ -43,7 +43,7 @@ export function controls(ctx: Ctx, base: State, resolve: (next: Settings) => Sta
       ...state.settings, sessionID, locale, custom: !!sessionID && overrides.has(sessionID),
       ...(state.error ? { error: state.error(t) } : {}), warnings: state.warnings.map(w => w(t)),
       editable: Boolean(!state.error && approvals.available() && sessionID),
-      recent: sessionID ? history.get(sessionID)?.slice() ?? [] : [],
+      recent: sessionID ? history.recent(sessionID) : [],
     }
   }
 
@@ -62,7 +62,7 @@ export function controls(ctx: Ctx, base: State, resolve: (next: Settings) => Sta
     const signal = AbortSignal.any([request, token.signal])
     changing.set(sessionID, token)
     try {
-      if (!await cancellable(signal, () => inScope(sessionID))) return fail(t.change.invalidSession)
+      if (!await cancellable(signal, () => accessibleSession(sessionID))) return fail(t.change.invalidSession)
       const old = current(sessionID).settings
       const settings = { ...old }
       if (key === "profile") {
@@ -114,20 +114,18 @@ export function controls(ctx: Ctx, base: State, resolve: (next: Settings) => Sta
       })
       emit = sessionID => registration.events.emit("updated", { sessionID })
     },
+    moved: history.delete,
     deleted(sessionID: string) {
       changing.get(sessionID)?.abort()
       changing.delete(sessionID)
       overrides.delete(sessionID)
       history.delete(sessionID)
     },
-    record(sessionID: string, entry: Entry) {
-      if (current(sessionID).settings.profile === "native") return
-      // Do not retain prompts, inputs, resources or model text. Bound both dimensions.
-      const recent = history.get(sessionID) ?? []
-      history.delete(sessionID)
-      if (history.size >= 128) history.delete(history.keys().next().value!)
-      history.set(sessionID, [entry, ...recent.slice(0, 19)])
-      void emit?.(sessionID).catch(() => {})
+    beginReview(sessionID: string, parents: string[]) {
+      const append = history.begin(sessionID, parents)
+      return (entry: Entry) => {
+        if (current(sessionID).settings.profile !== "native") append(entry)
+      }
     },
   }
 }

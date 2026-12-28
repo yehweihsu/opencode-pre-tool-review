@@ -12,7 +12,7 @@ export const en = {
   effect: { allow: "allow", ask: "ask", deny: "deny" },
   ui: {
     review: "Review", settings: "Settings", history: "Recent reviews", command: "Settings and history",
-    session: "This session", configure: "Configure the active session.", reviewSettings: "Review settings",
+    session: "This session", subagent: "Subagent", configure: "Configure the active session.", reviewSettings: "Review settings",
     mode: "Review mode", primary: "Primary reviewer", fallback: "Fallback reviewer",
     none: "None", noReviewer: "No reviewer", noFallback: "No fallback", search: "Search reviewers",
     decision: "Decision", chat: "Chat", threshold: "Decisions · Minimum confidence to allow",

@@ -11,6 +11,7 @@ async function host(options: Record<string, unknown> = {}) {
   const methods: Record<string, Function> = {}
   let evaluate!: Function
   const prompts: any[] = []
+  const updates: string[] = []
   const ctx = {
     options: { models: { primary: "demo/one" }, ...options },
     location: { project: { id: "p" }, directory: "project" },
@@ -19,7 +20,7 @@ async function host(options: Record<string, unknown> = {}) {
     generate: { text: async () => ({ text: '{"decision":"allow"}' }) },
     rpc: { register: async (_schema: unknown, handlers: object) => {
       Object.assign(methods, handlers)
-      return { events: { emit: async () => {} } }
+      return { events: { emit: async (_key: string, data: { sessionID: string }) => { updates.push(data.sessionID) } } }
     } },
     event: { subscribe({ signal }: { signal: AbortSignal }) {
       signal.addEventListener("abort", () => stream.close())
@@ -45,14 +46,16 @@ async function host(options: Record<string, unknown> = {}) {
   function change(value: string, signal = new AbortController().signal, key = "profile", locale = "en") {
     return methods.change({ sessionID: "s", key, value, locale }, { signal })
   }
-  const status = (locale = "en") => methods.status({ sessionID: "s", locale }, { signal: new AbortController().signal })
+  const status = (locale = "en", sessionID = "s") => methods.status({ sessionID, locale }, { signal: new AbortController().signal })
   async function prompt(index: number) {
     for (let i = 0; i < 50 && !prompts[index]; i++) await wait(3)
     assert.ok(prompts[index], "missing prompt " + index)
     return prompts[index]
   }
   return { session, ctx, change, status, prompt, prompts, stop, evaluate,
-    deleted() { stream.enqueue({ type: "session.deleted", data: { sessionID: "s" } }) },
+    updates,
+    deleted(sessionID = "s") { stream.enqueue({ type: "session.deleted", data: { sessionID } }) },
+    moved(sessionID: string) { stream.enqueue({ type: "session.moved", data: { sessionID } }) },
   }
 }
 
@@ -152,4 +155,84 @@ test("configuration diagnostics follow the requesting locale unless the server h
       assert.match(en.warnings[0], language === "zh-Hans" ? /无效/ : /Invalid/)
     } finally { h.stop() }
   }
+})
+
+test("history merges only a verified subtree in completion order with independent limits and updates", async () => {
+  const h = await host()
+  try {
+    const parents = { "child-123456": "s", "leaf-000001": "child-123456", "sibling-456789": "s" }
+    h.ctx.session.get = async ({ sessionID }) => ({ ...h.session, id: sessionID, parentID: parents[sessionID] })
+    const recent = async (id: string) => (await h.status("en", id)).recent
+    const review = async (sessionID: string, action: string) =>
+      h.evaluate({ sessionID, action, effect: "allow", resources: ["PRIVATE.txt"] })
+    await review("leaf-000001", "read")
+    assert.deepEqual(h.updates, ["leaf-000001", "child-123456", "s"])
+    await review("s", "grep")
+    await review("child-123456", "glob")
+    await review("sibling-456789", "read")
+    const root = await recent("s")
+    assert.deepEqual(root.map(row => [row.action, row.subagent]),
+      [["read", "456789"], ["glob", "123456"], ["grep", undefined], ["read", "000001"]])
+    assert.doesNotMatch(JSON.stringify(root), /leaf-|sibling-|child-|PRIVATE/)
+    assert.deepEqual((await recent("child-123456")).map(row => row.subagent), [undefined, "000001"])
+    assert.deepEqual((await recent("leaf-000001")).map(row => row.subagent), [undefined])
+    assert.equal((await recent("sibling-456789")).length, 1)
+    for (let i = 0; i < 21; i++) await review("sibling-456789", "read")
+    assert.equal((await recent("s")).length, 20)
+    assert.equal((await recent("sibling-456789")).length, 20)
+    assert.equal((await recent("child-123456")).length, 2)
+    h.deleted("sibling-456789")
+    await wait(0)
+    assert.equal((await recent("s")).length, 3)
+    h.moved("child-123456")
+    await wait(0)
+    assert.equal((await recent("s")).length, 1)
+    assert.deepEqual(await recent("leaf-000001"), [])
+  } finally { h.stop() }
+})
+
+test("an unresolved, cyclic or cross-location parent chain never republishes child history", async () => {
+  const h = await host()
+  try {
+    for (const bad of [null, { parentID: "child" }, { id: "different" }, { projectID: "other" },
+      { location: { directory: "other" } }]) {
+      h.ctx.session.get = async ({ sessionID: id }) => {
+        if (id === "s") return h.session
+        if (id === "child") return { ...h.session, id, parentID: "middle" }
+        if (!bad) throw new Error("Unavailable")
+        return { ...h.session, id, parentID: "s", ...bad }
+      }
+      await h.evaluate({ sessionID: "child", action: "read", effect: "allow", resources: ["demo"] })
+      assert.deepEqual((await h.status()).recent, [])
+      assert.deepEqual((await h.status("en", "middle")).recent, [])
+    }
+    assert.ok(h.updates.every(id => id === "child"))
+    h.ctx.session.get = async ({ sessionID: id }) => ({ ...h.session, id, parentID: id === "s" ? undefined : "s" })
+    h.ctx.generate.text = async () => { throw new Error("PRIVATE") }
+    await h.evaluate({ sessionID: "child", action: "read", effect: "allow", resources: ["demo"] })
+    const { recent } = await h.status()
+    assert.equal(recent.length, 1)
+    assert.equal(recent[0].result, "error")
+    assert.doesNotMatch(JSON.stringify(recent), /PRIVATE/)
+  } finally { h.stop() }
+})
+
+test("a late subagent verdict cannot restore removed history or overwrite a new review", async () => {
+  const h = await host()
+  try {
+    h.ctx.session.get = async ({ sessionID: id }) => ({ ...h.session, id, parentID: id === "s" ? undefined : "s" })
+    const started = Promise.withResolvers<void>()
+    const hold = Promise.withResolvers<void>()
+    const generate = h.ctx.generate.text
+    h.ctx.generate.text = async () => { started.resolve(); await hold.promise; return generate() }
+    const pending = h.evaluate({ sessionID: "child", action: "read", effect: "allow", resources: ["demo"] })
+    await started.promise
+    h.deleted("child")
+    await wait(0)
+    h.ctx.generate.text = generate
+    await h.evaluate({ sessionID: "child", action: "glob", effect: "allow", resources: ["demo"] })
+    hold.resolve()
+    await pending
+    assert.deepEqual((await h.status()).recent.map(row => row.action), ["glob"])
+  } finally { h.stop() }
 })

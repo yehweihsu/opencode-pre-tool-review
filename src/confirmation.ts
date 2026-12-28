@@ -37,15 +37,19 @@ export function confirmations(ctx: Ctx, t: Messages) {
   const controller = new AbortController()
   let listening = false
 
-  async function watch(deleted: (id: string) => void) {
-    if (!ctx.event?.subscribe || !ctx.permission.assert) return
+  async function watch(deleted: (id: string) => void, moved: (id: string) => void) {
+    if (!ctx.event?.subscribe) return
     const signal = controller.signal
     try {
-      const events = ctx.event.subscribe({ types: ["permission.asked", "permission.replied", "session.deleted"], signal })
-      listening = true
+      const events = ctx.event.subscribe({
+        types: ["permission.asked", "permission.replied", "session.deleted", "session.moved"], signal,
+      })
+      listening = !!ctx.permission.assert
       for await (const event of events) {
         if (signal.aborted) return
-        if (event.type === "session.deleted") {
+        if (event.type === "session.moved") {
+          moved(event.data.sessionID)
+        } else if (event.type === "session.deleted") {
           const id = event.data.sessionID
           deleted(id)
           for (const pending of challenges.values()) if (pending.sessionID === id) pending.finish(false)
@@ -75,8 +79,8 @@ export function confirmations(ctx: Ctx, t: Messages) {
   }
 
   return {
-    start(deleted: (id: string) => void) {
-      void watch(deleted)
+    start(deleted: (id: string) => void, moved: (id: string) => void) {
+      void watch(deleted, moved)
       return () => controller.abort()
     },
     available: () => listening && !controller.signal.aborted,

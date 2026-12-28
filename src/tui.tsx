@@ -41,21 +41,36 @@ export default {
       if (e.data.sessionID === session()) sync()
     })
 
-    async function menu() {
+    function history(state: Status, summary = "") {
+      const t = messages(state.locale ?? locale)
+      const lines = state.recent.map(row => [
+        new Date(row.at).toTimeString().slice(0, 8),
+        row.subagent ? t.ui.subagent + " " + row.subagent : "", row.action,
+        t.verdict[row.result] + " → " + t.effect[row.effect],
+        row.confidence === undefined ? "" : t.ui.confidence + " " + percent(row.confidence), row.model,
+      ].filter(Boolean).join("  "))
+      return ctx.ui.dialog.alert({
+        title: title + " · " + t.ui.history, message: summary + (lines.join("\n") || t.ui.empty),
+      })
+    }
+
+    async function menu(historyOnly = false) {
       const id = session()
       const state = await refresh(id)
       const t = messages(state.locale ?? locale)
       const ui = t.ui
       if (session() !== id) return
+      if (historyOnly) return history(state)
       if (state.error) {
         await ctx.ui.dialog.alert({ title: title + " · " + ui.configError, message: state.error })
         return
       }
       if (!state.editable) {
-        await ctx.ui.dialog.alert({ title, message: t.profile[state.profile] + " · " + (state.primary || ui.noReviewer) +
+        const summary = t.profile[state.profile] + " · " + (state.primary || ui.noReviewer) +
           "\n" + (id ? ui.missingEvents : ui.openSession) +
-          (state.warnings?.length ? "\n" + state.warnings.join("\n") : "") })
-        return
+          (state.warnings?.length ? "\n" + state.warnings.join("\n") : "")
+        if (state.recent.length) return history(state, summary + "\n\n")
+        return ctx.ui.dialog.alert({ title, message: summary })
       }
       const pick = await ctx.ui.dialog.select<Change["key"] | "history" | "warnings">({
         title: title + " · " + ui.session, placeholder: ui.reviewSettings,
@@ -75,14 +90,7 @@ export default {
         await ctx.ui.dialog.alert({ title: title + " · " + ui.warnings, message: state.warnings.join("\n") })
         return
       }
-      if (pick === "history") {
-        const lines = state.recent.map(row => [
-          new Date(row.at).toTimeString().slice(0, 8), row.action, t.verdict[row.result] + " → " + t.effect[row.effect],
-          row.confidence === undefined ? "" : ui.confidence + " " + percent(row.confidence), row.model,
-        ].filter(Boolean).join("  "))
-        await ctx.ui.dialog.alert({ title: title + " · " + ui.history, message: lines.join("\n") || ui.empty })
-        return
-      }
+      if (pick === "history") return history(state)
       let value: string | undefined = ""
       if (pick === "profile") {
         value = await ctx.ui.dialog.select({
@@ -112,14 +120,14 @@ export default {
       ctx.ui.toast.show({ title, message: result.message, variant: result.ok ? "success" : "warning" })
       sync()
     }
-    const open = () => menu().catch(() => {
+    const open = (historyOnly = false) => menu(historyOnly).catch(() => {
       ctx.ui.toast.show({ title, message: copy().ui.offline, variant: "error" })
     })
     ctx.keymap.layer(() => ({
       mode: "global",
       commands: [{
         id: "pre-tool-review.settings", title: title + " · " + copy().ui.command,
-        group: title, palette: true, slash: { name: "pre-tool-review" }, run: open,
+        group: title, palette: true, slash: { name: "pre-tool-review" }, run: () => open(),
       }],
     }))
     const caption = () => {
@@ -132,16 +140,24 @@ export default {
       const last = state.recent[0]
       return ui.review + " · " + t.profile[state.profile] +
         (state.warnings?.length ? " · " + ui.warning : "") +
-        (state.profile !== "native" && last ? " · " + t.verdict[last.result] : "")
+        (state.profile !== "native" && last ? " · " +
+          (last.subagent ? ui.subagent + " " + last.subagent + " · " : "") + t.verdict[last.result] : "")
     }
     const unmount = ctx.ui.slot({
       append: "prompt.footer.status",
       render: () => <text onMouseDown={() => { void open() }}> {caption()} </text>,
     })
+    // Subagent views can omit the prompt, so also make history reachable from the sidebar.
+    const sidebar = ctx.ui.slot({
+      append: "sidebar.footer",
+      render: ({ sessionID }) => ctx.data.session.get(sessionID)?.parentID
+        ? <text onMouseDown={() => { if (sessionID === session()) void open(true) }}> {title} · {copy().ui.history} </text>
+        : null,
+    })
     const home = ctx.ui.slot({
       append: "home.footer.status",
       render: () => <text onMouseDown={() => { void open() }}> /pre-tool-review {current()?.error || current()?.warnings?.length ? caption() : ""}</text>,
     })
-    return () => { unsubscribe(); unmount(); home() }
+    return () => { unsubscribe(); unmount(); sidebar(); home() }
   },
 } satisfies Plugin.Definition

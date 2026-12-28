@@ -13,7 +13,7 @@ export const zhHans = {
   effect: { allow: "允许", ask: "询问", deny: "拒绝" },
   ui: {
     review: "审查", settings: "设置", history: "审查记录", command: "设置与记录",
-    session: "当前会话", configure: "配置当前会话的审查方式。", reviewSettings: "审查设置",
+    session: "当前会话", subagent: "子代理", configure: "配置当前会话的审查方式。", reviewSettings: "审查设置",
     mode: "审查模式", primary: "主审查模型", fallback: "备用审查模型",
     none: "无", noReviewer: "未设置审查模型", noFallback: "不使用备用模型", search: "搜索审查模型",
     decision: "决策模型", chat: "对话模型", threshold: "决策模型 · 允许操作的最低置信度",
