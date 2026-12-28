@@ -124,6 +124,17 @@ await test("shell mutations and executable Git options always reach the reviewer
   }
 })
 
+await test("wildcard-bearing Git commands always reach the reviewer", async () => {
+  for (const command of ["git branch --list *", "git branch --list feature*", "git branch --list feature?"]) {
+    const fixture = shellFixture({ command }, [command])
+    const { ctx, hooks, calls } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
+    await plugin.setup(ctx)
+    const ev = await evaluate(hooks, fixture.event)
+    assert.equal(calls.review, 1, command)
+    assert.equal(ev.effect, "deny", command)
+  }
+})
+
 await test("non-ASCII text and cmd escapes reach the reviewer", async () => {
   // PowerShell reads .env for the curly-quote forms; cmd.exe reads it for `.en^v`.
   const commands = ["gc .e“nv”", "gc .en‘v’", "Get-Content .e“n”v", "type .en^v", "cat 说明.md"]
@@ -164,7 +175,7 @@ await test("supported read-only shell forms skip review and preserve ask", async
     "ls", "ls -la", "date", "hostname",
     "git status", "git status --short", "git status -sb", "git status --porcelain=v1",
     "git diff --stat", "git diff --cached --shortstat", "git diff --numstat --staged",
-    "git branch", "git branch -a", "git branch --show-current", "git branch --list feature*",
+    "git branch", "git branch -a", "git branch --show-current", "git branch --list feature",
     "git remote", "git ls-files", "git rev-parse HEAD", "git describe --tags",
   ]
   for (const command of commands) {
