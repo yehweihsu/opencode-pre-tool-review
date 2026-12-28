@@ -27,7 +27,7 @@ approval leaves OpenCode's own permission checks and prompts in place.
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
-      "package": "github:yehweihsu/opencode-pre-tool-review#v0.3.3",
+      "package": "github:yehweihsu/opencode-pre-tool-review#v0.3.4",
       "options": {
         "profile": "strict",
         "models": { "primary": "YOUR_PROVIDER/YOUR_MODEL" }
@@ -48,7 +48,7 @@ before using it on private projects.
 
 ### Local install
 
-Use the same config with `"package": "./local-plugins/opencode-pre-tool-review/0.3.3"`.
+Use the same config with `"package": "./local-plugins/opencode-pre-tool-review/0.3.4"`.
 Extract the release into that folder beside the config file. It must contain `package.json`,
 `src/` and the complete `gui/` directory, including `gui/i18n/` for terminal users.
 A checkout directory also works. [Local examples](examples/opencode.strict.json) use this layout.
@@ -82,10 +82,10 @@ reviews**. A shortcut such as `git status` normally leaves no entry.
 
 Keep your `options` and policies. Change the existing `package` value in the same config file.
 
-| Install | What to change for v0.3.3 |
+| Install | What to change for v0.3.4 |
 | --- | --- |
-| GitHub | Change the tag at the end to `#v0.3.3`. |
-| Local | Put the new files in a separate `0.3.3` folder and update the path to it. |
+| GitHub | Change the tag at the end to `#v0.3.4`. |
+| Local | Put the new files in a separate `0.3.4` folder and update the path to it. |
 
 [Reload and verify](#apply-and-verify). To roll back, restore the previous tag or folder
 path and reload. Explicit [whitelist](#whitelist-behavior) overrides still apply.
@@ -96,7 +96,7 @@ For a global install, pass the exact `package` string from your config to
 `opencode plugin remove`. For the GitHub example above, run
 
 ```sh
-opencode plugin remove "github:yehweihsu/opencode-pre-tool-review#v0.3.3"
+opencode plugin remove "github:yehweihsu/opencode-pre-tool-review#v0.3.4"
 ```
 
 For a project install or manual removal, delete just this plugin's object from `plugins`.
@@ -227,8 +227,8 @@ See [profiles](#profiles) for the differences in `balanced` and `compat`.
 | `releaseTtlMs` | `600000` | Lifetime of each pending legacy question and retry grant |
 | `reviewTimeoutMs` | `60000` | Per reviewer attempt, 1 to 2147483647 ms |
 | `maxInputChars` | `12000` | Separate limits for resources, metadata and tool input |
-| `maxSourceChars` | `4000` | Character budget per message group, newest first |
-| `recentUserMessages` | `3` | Number of recent user messages considered |
+| `maxSourceChars` | `4000` | Character budget per message group and separately for [question answers](#interactive-answers) |
+| `recentUserMessages` | `3` | Number of recent user messages and, separately, completed question forms |
 | `whitelist.readOnlyActions` | `[]` | Optional read or search shortcuts |
 | `whitelist.interactiveActions` | `["question"]` | Interactive actions eligible to skip review |
 | `whitelist.shellActions` | `["shell", "bash"]` | Actions eligible for shell shortcuts |
@@ -255,6 +255,23 @@ operations with `"whitelist": {"readOnlyActions": [], "shellActions": []}`.
 5. An `allow` preserves OpenCode's effect. Other results use the [configured effects](#options).
    OpenCode can skip prompts during [web redirects](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/core/src/tool/plugin/webfetch.ts#L157-L165).
    If the original URL is missing or a redirect is possible, a required `ask` becomes `deny`.
+
+### Interactive answers
+
+If you ask the agent to wait for a decision and then select **Combine both approaches** in
+OpenCode's [question tool](https://opencode.ai/docs/tools/#question), the reviewer sees that
+choice alongside your request. Chat and Decisions reviewers receive the question, your selected
+labels and their descriptions, and any custom answer. The agent wrote the question and options.
+The reviewer still evaluates each tool call against the scope of your reply.
+
+- Answers apply to the latest direct request in the root session. A new user message,
+  forwarded task or automation starts a new scope. Subagents can use the root's answers
+  when the plugin verifies their parent chain in the same project and directory.
+- Only completed local `question` calls with structured answers qualify. The plugin skips
+  dismissed forms, unselected options, rendered tool output and one-time release questions.
+- The plugin considers the newest `recentUserMessages` forms in completion order. Forms have
+  their own `maxSourceChars` budget. If a form is malformed or cannot fit, the plugin omits it,
+  routes an `allow` through `onUncertain` and disables one-time release for that check.
 
 ### Whitelist behavior
 
@@ -309,8 +326,9 @@ saved approvals.
 
 ## Privacy and limitations
 
-- Reviewers, including fallbacks, can receive recent user messages, arguments, paths,
-  metadata, diffs and enclosing Code Mode programs. Select providers accordingly.
+- Reviewers, including fallbacks, can receive recent user messages, [interactive answers](#interactive-answers)
+  (including custom text), arguments, paths, metadata, diffs and enclosing Code Mode programs.
+  Choose providers accordingly. The plugin leaves form contents out of its review history.
 - The hook only sees operations that request permission. Missing context, truncated
   history, other plugins and model mistakes can affect the result. Use native rules and
   OS isolation for files and operations that must remain inaccessible.
@@ -364,7 +382,8 @@ npm pack --dry-run
 
 With OpenCode 2.6 installed, `npm run test:opencode` runs isolated CLI sessions and a local
 model stub. Set `OPENCODE_BIN` for a specific executable or `TEST_PLUGIN_DIR` for an unpacked
-build. The tests cover profiles, confirmations, Decisions, subagent history and Code Mode.
+build. The tests cover profiles, confirmations, interactive forms, Decisions, subagent history
+and Code Mode.
 The desktop and terminal UI tests use mock hosts.
 
 Keep [English](gui/i18n/en.ts) and [Simplified Chinese](gui/i18n/zh-Hans.ts) in sync through

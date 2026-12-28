@@ -62,6 +62,7 @@ export const en = {
     verdict: (blocked: boolean, action: string, fallback: boolean, description: string, reason: string) =>
       "Pre-tool review " + (blocked ? "blocked" : "is uncertain about") + ' "' + action + '"' +
       (fallback ? " [fallback reviewer]" : "") + ": " + description + " Reason: " + reason,
+    questionsIncomplete: "incomplete or oversized question answers",
     truncated: "latest user message was truncated", incomplete: "incomplete or truncated input",
     insufficient: (action: string, reason: string) => 'Pre-tool review: ' + reason + ' for "' + action + '".',
     failed: (action: string) => 'Pre-tool review could not run for "' + action + '".',

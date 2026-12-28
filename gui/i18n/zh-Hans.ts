@@ -57,6 +57,7 @@ export const zhHans = {
     verdict: (blocked: boolean, action: string, fallback: boolean, description: string, reason: string) =>
       (blocked ? "工具审查已拦截" : "工具审查无法确定是否允许") + "「" + action + "」" +
       (fallback ? "（备用审查模型）" : "") + "。操作说明：" + description + "。原因：" + reason,
+    questionsIncomplete: "交互问答不完整或超过长度限制",
     truncated: "最近一条用户消息已被截断", incomplete: "输入不完整或已被截断",
     insufficient: (action: string, reason: string) => "无法确认工具调用「" + action + "」，" + reason + "。",
     failed: (action: string) => "无法审查工具调用「" + action + "」。",

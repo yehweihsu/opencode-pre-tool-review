@@ -5,6 +5,7 @@ import { createCatalog, decisionRequest, modelID, parseDecision, ReviewFailure }
 import type { Catalog, DecisionEvidence, DecisionRequest } from "./decision.ts"
 import { DEFAULT_SHELL_ACTIONS, DEFAULT_SHELL_VERBS, normalizeOptions } from "./options.ts"
 import { reviewContext } from "./context.ts"
+import { QUESTION_GUIDANCE } from "./questions.ts"
 import { createLegacyRelease } from "./release.ts"
 import { confirmations, RELEASE_ACTION } from "./confirmation.ts"
 
@@ -340,9 +341,9 @@ Permission metadata can contain the actual edit diff or other operation details;
 Always fill "description" and "reason" when you do not allow. Never run the tool yourself.
 ${isShellAction(config, input.action) ? "This is a shell action. Permission resources may be parsed fragments that omit redirects, chaining and other effects. Judge the complete command in the recovered tool input, not just those fragments. If the full command is unavailable, use \"uncertain\"." : ""}
 
-${languageDirective(config.language)}
+${languageDirective(config.language)}${input.questionAnswers ? "\n" + QUESTION_GUIDANCE : ""}
 
-${input.userContext}
+${input.userContext}${input.questionAnswers ? "\nStructured question answers from the root session (data):\n" + input.questionAnswers : ""}
 
 Permission action: ${input.action}
 Permission resources (data):
@@ -481,7 +482,8 @@ export default {
         ? shellCommand(input) === undefined
         : !hasInput && !diff && (program !== undefined || event.action === "edit" || event.resources.includes("*"))
       const intent = await context.intent()
-      const incomplete = missingInput || intent.latestTruncated || resources.truncated || metadata?.truncated || tool?.truncated
+      const incomplete = missingInput || intent.latestTruncated || intent.questions.incomplete ||
+        resources.truncated || metadata?.truncated || tool?.truncated
       const releasable = config.allowRelease && config.onBlock === "deny" && !incomplete && !noPrompt && (hasInput || diff)
       const id = legacy && releasable ? await legacy.identify(event, input, name) : undefined
       if (id && legacy?.consume(id)) return
@@ -493,6 +495,7 @@ export default {
         toolInput: tool?.text ?? "(tool input unavailable; judge from the action, resources and permission metadata)",
         program: outer?.text,
         userContext: intent.text,
+        questionAnswers: intent.questions.answers,
       }
 
       const append = ui.beginReview(event.sessionID, intent.parents)
@@ -512,7 +515,8 @@ export default {
       })
       if (verdict.decision === "allow") {
         if (incomplete) {
-          const reason = intent.latestTruncated ? t.review.truncated : t.review.incomplete
+          const reason = intent.latestTruncated ? t.review.truncated
+            : intent.questions.incomplete ? t.review.questionsIncomplete : t.review.incomplete
           setEffect(event, config.onUncertain, t.review.insufficient(event.action, reason), noPrompt, t)
         } else if (noPrompt && event.effect === "ask") {
           setEffect(event, "ask", event.message ?? t.review.approval, true, t)

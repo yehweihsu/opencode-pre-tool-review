@@ -103,6 +103,34 @@ test("confidence is distinct from probability, equality passes and low allow fol
     assert.deepEqual(h.calls, [])
   }
 })
+test("Decisions and a chat fallback see the same scoped answer from one snapshot", async () => {
+  const h = fixture({ models: { primary: "demo/arbitrary", fallback: "demo/text-decision" } })
+  const read = h.ctx.session.context
+  h.ctx.session.context = async () => [...await read(), { type: "assistant", content: [{
+    type: "tool", name: "question", executed: false, time: { completed: 123 },
+    state: { status: "completed", input: { questions: [{
+      question: "Implement?", options: [{ label: "Later", description: "UNSELECTED" }],
+    }] }, metadata: { answers: [["Only edit docs"]] } },
+  }] }]
+  let request: ReturnType<typeof decisionRequest> | undefined
+  let prompt = ""
+  h.ctx.experimental.generate.decisions = async req => { request = req; throw new Error("offline") }
+  h.ctx.experimental.generate.text = async input => {
+    prompt = input.prompt
+    return { text: '{"decision":"uncertain","description":"Edit files","reason":"Scope unclear"}' }
+  }
+  await h.start()
+  assert.equal((await h.run()).effect, "deny")
+  assert.equal(h.calls.filter(x => x === "context").length, 1)
+  assert.ok(request)
+  const data = request.input[0].value
+  assert.match(data.userContext, /检查示例/)
+  assert.deepEqual(JSON.parse(data.questionAnswers), [[{ question: "Implement?", answers: [{ freeText: "Only edit docs" }] }]])
+  assert.ok(prompt.includes(data.questionAnswers))
+  assert.match(request.questions[0].instructions, /never grants blanket permission/)
+  assert.doesNotMatch(request.questions[0].instructions, /Only edit docs/)
+  assert.doesNotMatch(JSON.stringify(request) + prompt, /UNSELECTED/)
+})
 test("Decisions receives the tail of an oversized request and cannot approve it", async () => {
   const h = fixture({ maxSourceChars: 64 })
   h.ctx.session.context = async () => [{ type: "user", text: "检查示例" + "x".repeat(100) + "TAIL" }]

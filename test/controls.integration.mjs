@@ -1,6 +1,7 @@
 // End-to-end test of the RPC used by both clients, native confirmations and the Decisions adapter.
 // All sessions, permissions and model calls belong to a private loopback server.
 import { Service } from "@opencode/client/service"
+import { respond } from "./chat-provider.mjs"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
@@ -21,12 +22,32 @@ async function run(scenario, options = {}) {
     OPENCODE_DISABLE_PROJECT_CONFIG: "true", OPENCODE_DISABLE_AUTOUPDATE: "true",
     OPENCODE_DISABLE_MODELS_FETCH: "true", DEMO_TEST_KEY: "demo-key",
   })
+  // Drive the real built-in question tool through the same form API as a client.
+  const questions = [
+    { header: "Plan", question: "Which plan?", options: [
+      { label: "Both", description: "Combine directions 1 and 2" },
+      { label: "UNSELECTED", description: "PRIVATE_DESCRIPTION" },
+    ] },
+    { header: "Scope", question: "What to change?", multiple: true, options: [
+      { label: "Docs", description: "Update docs" }, { label: "Tests", description: "Add tests" },
+    ] },
+    { header: "Note", question: "Any limits?", options: [{ label: "None", description: "No limits" }] },
+  ]
+  let ask = false
   const requests = []
   let verdict = "allow"
   const mock = createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks))
+    if (body.model === "agent") {
+      const call = ask && body.tools?.some(t => t.function?.name === "question") ? {
+        id: "call_question", index: 0, type: "function",
+        function: { name: "question", arguments: JSON.stringify({ questions }) },
+      } : undefined
+      if (call) ask = false
+      return respond(res, body.model, body.stream, call, "TEST_COMPLETE")
+    }
     requests.push({ path: req.url, body })
     const answers = {}
     for (const [key, question] of Object.entries(body.questions ?? {})) {
@@ -55,6 +76,48 @@ async function run(scenario, options = {}) {
   }
   const rpc = async (name, input) => (await api("rpc/pre-tool-review/" + name, { input })).output
   const status = sessionID => rpc("status", { sessionID })
+
+  async function checkQuestionAnswers() {
+    const parentID = (await api("session", { location: { directory: temp }, title: "Plan" })).data.id
+    const path = "session/" + parentID
+    ask = true
+    await api(path + "/prompt", { text: "Ask before implementing the plan." })
+    let form
+    for (let i = 0; i < 100 && !form; i++) {
+      form = (await api(path + "/form")).data.find(item => item.metadata?.kind === "question")
+      if (!form) await wait(50)
+    }
+    assert.ok(form, "missing built-in question form")
+    await api(path + "/form/" + form.id + "/reply", { answer: { q0: "Both", q1: ["Tests", "Docs"], q2: "Local only" } })
+    let completed = false
+    for (let i = 0; i < 100 && !completed; i++) {
+      const messages = (await api(path + "/context")).data
+      completed = messages.some(m => m.type === "assistant" &&
+        m.content.some(p => p.type === "tool" && p.name === "question" && p.state.status === "completed"))
+      if (!completed) await wait(50)
+    }
+    assert.ok(completed, "question should settle before the next permission check")
+    const childID = (await api("session", { location: { directory: temp }, parentID, title: "Delegate" })).data.id
+    for (const sessionID of [parentID, childID]) {
+      const before = requests.length
+      await api("session/" + sessionID + "/permission", {
+        action: "demo", resources: ["demo.txt"], metadata: { input: { path: "demo.txt" } },
+      })
+      assert.equal(requests.length, before + 1)
+      const { state } = requests.at(-1).body
+      assert.match(state.userContext, /Ask before implementing/)
+      assert.deepEqual(JSON.parse(state.questionAnswers), [[
+        { question: "Which plan?", answers: [{ selected: "Both", description: "Combine directions 1 and 2" }] },
+        { question: "What to change?", answers: [
+          { selected: "Tests", description: "Add tests" }, { selected: "Docs", description: "Update docs" },
+        ] },
+        { question: "Any limits?", answers: [{ freeText: "Local only" }] },
+      ]])
+      assert.doesNotMatch(JSON.stringify(state), /UNSELECTED|PRIVATE_DESCRIPTION|User has answered your questions/)
+      assert.doesNotMatch(JSON.stringify((await status(sessionID)).recent), /Which plan|Both|Local only/)
+    }
+    console.log("PASS real question form, single/multiple/custom answers and root-to-subagent Decisions context")
+  }
 
   async function change(sessionID, key, value, decision = "once") {
     const result = await answer(sessionID, "pre_tool_review_configure", rpc("change", { sessionID, key, value }), decision)
@@ -230,6 +293,7 @@ async function run(scenario, options = {}) {
     for (let i = 0; i < 40 && (await status(b)).recent.length; i++) await wait(50)
     assert.deepEqual((await status(b)).recent, [])
     console.log("PASS subagent history, parent view, independent settings and cleanup")
+    await checkQuestionAnswers()
     await api("session/" + a, undefined, "DELETE")
     for (let i = 0; i < 40 && (await status(a)).custom; i++) await wait(50)
     assert.equal((await status(a)).custom, false)

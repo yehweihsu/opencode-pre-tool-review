@@ -1,6 +1,6 @@
 id = "pre-tool-review"
 name = "Pre-Tool Review"
-version = "0.3.3"
+version = "0.3.4"
 contract = "1.22"
 entry = "init.ts"
 description = "View recent reviews and configure reviewers for the active session."

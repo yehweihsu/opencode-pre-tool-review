@@ -6,7 +6,7 @@
   ],
   "plugins": [
     {
-      "package": "./local-plugins/opencode-pre-tool-review/0.3.3",
+      "package": "./local-plugins/opencode-pre-tool-review/0.3.4",
       "options": {
         "profile": "strict",
         "models": {
