@@ -4,58 +4,105 @@ Review OpenCode V2 tool requests against the user's instructions with a chat or 
 model. The default **strict** profile denies uncertain or failed reviews. A reviewer's
 approval leaves OpenCode's own permission checks and prompts in place.
 
-[Setup](#first-time-setup) · [Profiles](#profiles) · [Session controls](#session-controls) ·
-[Reviewers](#model-type-detection) · [Options](#options) · [Troubleshooting](#setup-troubleshooting)
+[Install](#first-time-setup) · [Configure](#configure) · [Update](#update) ·
+[Uninstall](#uninstall) · [Session controls](#session-controls) · [Options](#options) ·
+[Troubleshooting](#setup-troubleshooting)
 
 ## First-time setup
 
+### Install from GitHub
+
 1. In OpenCode, [connect a provider](https://opencode.ai/docs/providers) with `/connect`.
-   Find a `provider/model` ID in `/models` or `opencode models`. Omit any `#variant` suffix.
-   Keep API keys in the provider connection. Each review sends [request data](#privacy-and-limitations)
-   to the reviewer and can add cost and latency.
-2. Copy `package.json`, `src/` and the complete `gui/` directory into
-   `local-plugins/opencode-pre-tool-review/0.3.2` beside your OpenCode configuration.
-   Even terminal-only installs use the translation files in `gui/i18n/`. You can also point
-   `package` at a checkout or pin a [GitHub revision](https://opencode.ai/docs/plugins)
-   with `github:yehweihsu/opencode-pre-tool-review#<commit>`.
-3. Merge the [strict example](examples/opencode.strict.json) into your global
-   `~/.config/opencode/opencode.json` or project `opencode.jsonc`. Replace the example
-   model IDs and keep existing plugins and policies. The two [confirmation policies](#confirmation-policies)
-   apply only to settings changes and one-time releases.
+   Pick a `provider/model` ID from `/models` or `opencode models`. Omit any `#variant`
+   suffix. Keep API keys in the provider connection.
+2. Open your existing [OpenCode config](https://opencode.ai/docs/config/) or create
+   `~/.config/opencode/opencode.json` (`%USERPROFILE%\.config\opencode\opencode.json`
+   on Windows). For one project, use `opencode.jsonc` in the project root instead.
+3. Replace `YOUR_PROVIDER/YOUR_MODEL` below. For an existing config, append the entries to
+   your `plugins` and `policies` arrays, preserving the other entries. Install one copy.
+   OpenCode [fetches the GitHub package](https://opencode.ai/docs/plugins/) on load.
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "github:yehweihsu/opencode-pre-tool-review#v0.3.3",
+      "options": {
+        "profile": "strict",
+        "models": { "primary": "YOUR_PROVIDER/YOUR_MODEL" }
+      }
+    }
+  ],
   "policies": [
     { "action": "experimental.tool.auto", "resource": "pre_tool_review_configure:*", "effect": "deny" },
     { "action": "experimental.tool.auto", "resource": "pre_tool_review_release:*", "effect": "deny" }
-  ],
-  "plugins": [
-    {
-      "package": "./local-plugins/opencode-pre-tool-review/0.3.2",
-      "options": {
-        "profile": "strict",
-        "models": {
-          "primary": "opencode-go/deepseek-v4.1-flash",
-          "fallback": "opencode-go/gpt-6-luna"
-        },
-        "language": "auto",
-        "onBlock": "deny"
-      }
-    }
   ]
 }
 ```
 
-Run `opencode reload` and `opencode plugin list`. Check for one active copy and reopen the
-client. In a disposable project, ask the agent to create a scratch file. Open
-**`/pre-tool-review` → Recent reviews** to confirm the reviewer, verdict and effect.
-A shortcut such as `git status` normally leaves no entry.
+The two [confirmation policies](#confirmation-policies) protect settings changes and
+one-time releases. A bare `opencode plugin add` leaves out `models.primary`. In strict
+mode, a missing reviewer blocks tool requests. Check [what the reviewer receives](#privacy-and-limitations)
+before using it on private projects.
 
-**Upgrading an existing install?** Update the files and the existing `package` path or
-revision together. Keep your reviewer IDs and check explicit [whitelist](#whitelist-behavior)
-overrides. File reads, searches and common Git commands that print file contents go to review
-by default. Reload and check [diagnostics](#configuration-diagnostics).
+### Local install
+
+Use the same config with `"package": "./local-plugins/opencode-pre-tool-review/0.3.3"`.
+Extract the release into that folder beside the config file. It must contain `package.json`,
+`src/` and the complete `gui/` directory, including `gui/i18n/` for terminal users.
+A checkout directory also works. [Local examples](examples/opencode.strict.json) use this layout.
+
+### Apply and verify
+
+After changing the config, run these commands in the project and reopen the client.
+
+```sh
+opencode reload
+opencode plugin list
+```
+
+Look for one `pre-tool-review` entry. The first download can take a moment. Ask the agent
+to create a scratch file in a disposable project, then check **`/pre-tool-review` → Recent
+reviews**. A shortcut such as `git status` normally leaves no entry.
+
+## Configure
+
+- **This session** — Open `/pre-tool-review` or click **Review**. Select a mode, reviewer,
+  fallback or confidence threshold and confirm once. [Session controls](#session-controls)
+  leave the config file unchanged.
+- **Persistent defaults** — Edit the existing plugin's `options` and [reload](#apply-and-verify).
+  Set `profile`, `models.primary`, optional `models.fallback`, `language` or
+  `minAllowConfidence`. See [all options](#options) and the [Decisions example](#decisions-reviewers).
+- **Pause review** — Choose **OpenCode only** for this session or set `"profile": "native"`
+  for future sessions. Disabling the desktop extension alone hides the UI and leaves the
+  server hook running.
+
+## Update
+
+Keep your `options` and policies. Change the existing `package` value in the same config file.
+
+| Install | What to change for v0.3.3 |
+| --- | --- |
+| GitHub | Change the tag at the end to `#v0.3.3`. |
+| Local | Put the new files in a separate `0.3.3` folder and update the path to it. |
+
+[Reload and verify](#apply-and-verify). To roll back, restore the previous tag or folder
+path and reload. Explicit [whitelist](#whitelist-behavior) overrides still apply.
+
+## Uninstall
+
+For a global install, pass the exact `package` string from your config to
+`opencode plugin remove`. For the GitHub example above, run
+
+```sh
+opencode plugin remove "github:yehweihsu/opencode-pre-tool-review#v0.3.3"
+```
+
+For a project install or manual removal, delete just this plugin's object from `plugins`.
+In either case, remove the `pre_tool_review_configure:*` and `pre_tool_review_release:*`
+policies if you added them for this plugin. Keep unrelated rules. [Reload](#apply-and-verify)
+and check that `pre-tool-review` is gone. You can then delete the local copy if unused.
 
 ## Profiles
 

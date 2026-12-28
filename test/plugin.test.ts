@@ -124,14 +124,28 @@ await test("shell mutations and executable Git options always reach the reviewer
   }
 })
 
-await test("wildcard-bearing Git commands always reach the reviewer", async () => {
-  for (const command of ["git branch --list *", "git branch --list feature*", "git branch --list feature?"]) {
-    const fixture = shellFixture({ command }, [command])
-    const { ctx, hooks, calls } = makeCtx({ messages: fixture.messages, verdicts: [BLOCK] })
+await test("wildcard-bearing Git commands reach the reviewer in all review profiles", async () => {
+  for (const profile of ["strict", "balanced", "compat"]) {
+    for (const command of ["git branch --list *", "git branch --list feature*", "git branch --list feature?"]) {
+      const fixture = shellFixture({ command }, [command])
+      const { ctx, hooks, calls } = makeCtx({ options: { profile }, messages: fixture.messages, verdicts: [BLOCK] })
+      await plugin.setup(ctx)
+      const ev = await evaluate(hooks, fixture.event)
+      assert.equal(calls.review, 1, profile + " " + command)
+      assert.equal(ev.effect, "deny", profile + " " + command)
+    }
+  }
+})
+
+await test("wildcard review preserves the host prompt on allow and skips native mode", async () => {
+  for (const profile of ["strict", "balanced", "compat", "native"]) {
+    const command = "git.exe branch -l feature?"
+    const fixture = shellFixture({ command }, [command], "bash")
+    const { ctx, hooks, calls } = makeCtx({ options: { profile }, messages: fixture.messages })
     await plugin.setup(ctx)
-    const ev = await evaluate(hooks, fixture.event)
-    assert.equal(calls.review, 1, command)
-    assert.equal(ev.effect, "deny", command)
+    const ev = await evaluate(hooks, { ...fixture.event, effect: "ask" })
+    assert.equal(calls.review, profile === "native" ? 0 : 1, profile)
+    assert.equal(ev.effect, "ask", profile)
   }
 })
 

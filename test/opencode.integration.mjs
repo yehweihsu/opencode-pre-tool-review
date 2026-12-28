@@ -111,6 +111,8 @@ async function run(profile, full = false) {
     ["glob", { path: "fixtures", pattern: "**/*" }, [block]],
     ["grep", { path: "fixtures", pattern: "PRIVATE KEY" }, [block]],
   ]
+  const wildcard = "git branch --list feature*"
+  if (!full && profile !== "native") actions.push(["shell", { command: wildcard }, [block]])
   const verdicts = actions.flatMap((action) => action[2])
   const config = {
     providers: {
@@ -196,7 +198,8 @@ async function run(profile, full = false) {
       assert.equal(existsSync(join(cwd, "required.txt")), false)
       assert.equal(existsSync(join(cwd, "hard-deny.txt")), false)
       assert.ok(reviews.some(prompt => prompt.includes("required.txt")))
-      for (let i = 1; i <= 5; i++) assert.match(results.at(-i), /Pre-tool review blocked/)
+      assert.ok(reviews.at(-1).includes(wildcard), "the reviewer must see the full Git pattern")
+      for (let i = 1; i <= 6; i++) assert.match(results.at(-i), /Pre-tool review blocked/)
       assert.ok(!reviews.some((prompt) => prompt.includes("hard-deny.txt")))
       if (profile === "compat") assert.match(stderr, /pre_tool_review_release/)
       if (profile !== "compat") assert.match(results[3], /Pre-tool review could not run/)
